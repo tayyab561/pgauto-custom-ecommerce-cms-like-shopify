@@ -1,0 +1,29 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "dev",
+      "runtimeExecutable": "C:\\Program Files\\nodejs\\node.exe",
+      "runtimeArgs": [
+        "apps\\storefront\\node_modules\\next\\dist\\bin\\next",
+        "dev",
+        "apps/storefront",
+        "-p",
+        "3000"
+      ],
+      "port": 3000
+    },
+    {
+      "name": "admin",
+      "runtimeExecutable": "C:\\Program Files\\nodejs\\node.exe",
+      "runtimeArgs": [
+        "apps\\admin\\node_modules\\next\\dist\\bin\\next",
+        "dev",
+        "apps/admin",
+        "-p",
+        "3001"
+      ],
+      "port": 3001
+    }
+  ]
+}
