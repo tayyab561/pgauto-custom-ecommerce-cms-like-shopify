@@ -1,0 +1,11 @@
+// Core commerce schema arrives in M1 (see docs/decisions/0002-scope.md).
+// This file intentionally has no models yet — M0 only wires the tooling.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
