@@ -17,6 +17,88 @@ datasource db {
 }
 
 // ---------------------------------------------------------------------------
+// Admin identity, RBAC, audit  (M2 — see docs/modules/auth.md)
+// ---------------------------------------------------------------------------
+
+enum AdminRole {
+  OWNER
+  ADMIN
+  STAFF
+  FULFILLMENT
+
+  @@map("admin_role")
+}
+
+// Sessions are NOT stored here — they live in Redis so revocation is instant
+// (ADR 0003). This table is identity only.
+model AdminUser {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  passwordHash  String    @map("password_hash")
+  firstName     String?   @map("first_name")
+  lastName      String?   @map("last_name")
+  role          AdminRole @default(STAFF)
+  isActive      Boolean   @default(true) @map("is_active")
+  totpSecret    String?   @map("totp_secret")
+  totpEnabledAt DateTime? @map("totp_enabled_at")
+  lastLoginAt   DateTime? @map("last_login_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  recoveryCodes AdminRecoveryCode[]
+
+  @@index([role])
+  @@map("admin_users")
+}
+
+// Single-use codes for when the authenticator app is lost. Stored hashed with
+// the same KDF as passwords — a leaked table must not yield usable codes.
+model AdminRecoveryCode {
+  id          String    @id @default(cuid())
+  adminUserId String    @map("admin_user_id")
+  codeHash    String    @map("code_hash")
+  usedAt      DateTime? @map("used_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  adminUser AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+
+  @@index([adminUserId])
+  @@map("admin_recovery_codes")
+}
+
+enum ActorType {
+  ADMIN
+  CUSTOMER
+  SYSTEM
+
+  @@map("actor_type")
+}
+
+// Append-only. actor_email is a snapshot so the trail survives the actor being
+// deleted; there is deliberately no FK to admin_users for the same reason.
+model AuditLog {
+  id          String    @id @default(cuid())
+  actorType   ActorType @map("actor_type")
+  actorId     String?   @map("actor_id")
+  actorEmail  String?   @map("actor_email")
+  action      String
+  subjectType String    @map("subject_type")
+  subjectId   String    @map("subject_id")
+  before      Json?
+  after       Json?
+  ip          String?
+  userAgent   String?   @map("user_agent")
+  createdAt   DateTime  @default(now()) @map("created_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  @@index([actorType, actorId])
+  @@index([subjectType, subjectId])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+
+// ---------------------------------------------------------------------------
 // Catalog
 // ---------------------------------------------------------------------------
 

@@ -47,6 +47,9 @@ describe('schema conventions', () => {
     expect(tables).toEqual(
       [
         'addresses',
+        'admin_recovery_codes',
+        'admin_users',
+        'audit_logs',
         'brands',
         'cart_lines',
         'carts',

@@ -1,0 +1,36 @@
+/**
+ * Domain events (CLAUDE.md: every service-layer write emits one).
+ * Past tense, dot-namespaced. The payload types are the contract that later
+ * consumers — search indexing, feed regeneration, webhooks — will bind to.
+ */
+
+export interface DomainEventMap {
+  'admin.logged_in': { adminUserId: string; email: string; ip?: string };
+  'admin.login_failed': { email: string; reason: 'credentials' | 'totp' | 'inactive'; ip?: string };
+  'admin.logged_out': { adminUserId: string };
+  'admin.created': { adminUserId: string; email: string; role: string };
+  'admin.password_changed': { adminUserId: string };
+  'admin.totp_enabled': { adminUserId: string };
+  'admin.totp_disabled': { adminUserId: string };
+  'customer.registered': { customerId: string; email: string };
+  // ip is carried for account-takeover investigation. Customer logins are not
+  // written to audit_logs — they are not state changes, and at storefront
+  // volume they would bury the admin actions the trail exists to surface.
+  'customer.logged_in': { customerId: string; email: string; ip?: string };
+  'customer.logged_out': { customerId: string };
+  'variant.price_changed': {
+    variantId: string;
+    sku: string;
+    beforeMinor: number;
+    afterMinor: number;
+    currency: string;
+  };
+}
+
+export type DomainEventName = keyof DomainEventMap;
+
+export interface DomainEvent<K extends DomainEventName = DomainEventName> {
+  name: K;
+  payload: DomainEventMap[K];
+  occurredAt: Date;
+}

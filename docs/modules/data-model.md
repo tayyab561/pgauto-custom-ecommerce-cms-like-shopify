@@ -4,7 +4,7 @@ Status: complete. Schema lives in
 [packages/db/prisma/schema.prisma](../../packages/db/prisma/schema.prisma);
 migrations in `packages/db/prisma/migrations/`.
 
-28 tables. Every rule in this document is enforced by
+31 tables. Every rule in this document is enforced by
 [`src/schema.test.ts`](../../packages/db/src/schema.test.ts), which introspects
 the real Postgres schema rather than the Prisma file — a future migration that
 breaks a convention fails the suite.
@@ -13,6 +13,8 @@ breaks a convention fails the suite.
 
 ```mermaid
 erDiagram
+    admin_users ||--o{ admin_recovery_codes : "falls back to"
+
     brands ||--o{ products : "supplies"
     categories ||--o{ categories : "parent of"
     categories ||--o{ product_categories : ""
@@ -92,7 +94,34 @@ erDiagram
         string idempotency_key UK
         json shipping_address "snapshot"
     }
+    admin_users {
+        string id PK
+        string email UK
+        string password_hash "argon2id"
+        enum role
+        string totp_secret
+        datetime totp_enabled_at
+        boolean is_active
+    }
+    audit_logs {
+        string id PK
+        enum actor_type
+        string actor_id "no FK — survives deletion"
+        string actor_email "snapshot"
+        string action
+        string subject_type
+        string subject_id
+        json before
+        json after
+        string ip
+    }
 ```
+
+`audit_logs` has no foreign key to `admin_users` on purpose: the trail must
+remain readable after an actor is deleted, so the actor's id and email are
+recorded as values rather than as a reference. `admin_users` holds identity
+only — sessions live in Redis (ADR 0003), which is what makes revocation
+immediate.
 
 ## Design decisions
 
@@ -170,6 +199,12 @@ room for self-fulfillment later without a migration.
 
 | Table                   | Index                                          | Serves                                            |
 | ----------------------- | ---------------------------------------------- | ------------------------------------------------- |
+| `admin_users`           | `email` unique                                 | admin login                                       |
+| `admin_users`           | `(role)`                                       | role-filtered admin user list                     |
+| `admin_recovery_codes`  | `(admin_user_id)`                              | recovery-code lookup during a 2FA challenge       |
+| `audit_logs`            | `(actor_type, actor_id)`                       | "what did this user do"                           |
+| `audit_logs`            | `(subject_type, subject_id)`                   | "what happened to this record"                    |
+| `audit_logs`            | `(action, created_at)`                         | action feed, newest first                         |
 | `products`              | `(brand_id)`                                   | brand landing pages                               |
 | `products`              | `(status, published_at)`                       | storefront list: active + published, newest first |
 | `products`              | `slug` unique                                  | product page lookup by URL                        |
