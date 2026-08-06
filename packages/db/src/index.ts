@@ -1,4 +1,18 @@
-// The PrismaClient singleton export arrives in M1 once the schema has models.
-// Until then this package only carries the Prisma tooling and migrations dir.
+import { PrismaClient } from '@prisma/client';
 
-export const DB_PACKAGE_READY = true;
+export * from '@prisma/client';
+
+declare global {
+  var __prisma: PrismaClient | undefined;
+}
+
+/**
+ * Process-wide PrismaClient singleton. The global slot survives hot reloads in
+ * dev so we never leak connection pools.
+ */
+export function getPrisma(): PrismaClient {
+  if (!globalThis.__prisma) {
+    globalThis.__prisma = new PrismaClient();
+  }
+  return globalThis.__prisma;
+}

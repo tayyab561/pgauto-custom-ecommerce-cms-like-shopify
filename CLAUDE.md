@@ -76,7 +76,6 @@ Hardening pass every 2–3 modules; pre-launch pass (security/observability/depl
 
 - **Last session:** Session 1 / M0 (2026-08-05) — monorepo scaffold complete. pnpm workspaces + Turborepo; apps `api` (NestJS, health endpoint at `/api/v1/health`), `storefront` (Next.js :3000), `admin` (Next.js :3001, Refine deferred to M3); packages `shared` (money utils), `db` (Prisma wired, no models yet). ESLint 9 flat config + Prettier + husky/lint-staged pre-commit. Docker Compose: postgres:17, redis:8, minio.
 - **Verified:** `pnpm test` 5/5 suites pass, `pnpm lint` 5/5 pass, `pnpm build` 5/5 pass, health endpoint returns 200 from the built API.
-- **Not yet verified:** `docker compose up` — Docker Desktop not installed on this machine yet (owner installing). Verify before starting M1, which needs Postgres for migrations.
-- **Environment note:** Node 24.19.0 + pnpm 11.20 installed 2026-08-05 via winget/npm.
-- **Next up:** M1 — core data model (Session 2 prompt). Requires Docker running.
-- **Open questions:** none blocking M1 besides Docker install.
+- **Environment note:** Node 24.19.0 + pnpm 11.20 installed 2026-08-05 via winget/npm. Docker Desktop 4.85.0 (per-user install at `%LOCALAPPDATA%\Programs\DockerDesktop`) verified 2026-08-05: `docker compose up -d` — postgres, redis, minio all healthy. M0 fully complete.
+- **Next up:** M1 — core data model (Session 2 prompt).
+- **Open questions:** none blocking M1.

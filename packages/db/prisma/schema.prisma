@@ -1,5 +1,11 @@
-// Core commerce schema arrives in M1 (see docs/decisions/0002-scope.md).
-// This file intentionally has no models yet — M0 only wires the tooling.
+// Core commerce schema (M1). Design rationale, index list, and ER diagram:
+// docs/modules/data-model.md
+//
+// Conventions (CLAUDE.md):
+// - Money is integer minor units (*_minor) + 3-letter currency column. Never floats.
+// - snake_case in the database via @map/@@map; camelCase in TypeScript.
+// - Every table has created_at/updated_at. Soft delete ONLY on customers (justified in docs).
+// - store_id tenancy is deliberately absent; retrofit path documented in docs.
 
 generator client {
   provider = "prisma-client-js"
@@ -8,4 +14,615 @@ generator client {
 datasource db {
   provider = "postgresql"
   url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Catalog
+// ---------------------------------------------------------------------------
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+
+  @@map("product_status")
+}
+
+model Brand {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  products Product[]
+
+  @@map("brands")
+}
+
+// Categories use a MATERIALIZED PATH (`path` like "/wheels/alloy/"), not nested
+// set: reads are prefix scans, moves only rewrite descendants, and the tree is
+// shallow (2-3 levels) for this catalog. Justification in docs/modules/data-model.md.
+model Category {
+  id              String   @id @default(cuid())
+  parentId        String?  @map("parent_id")
+  name            String
+  slug            String   @unique
+  path            String
+  position        Int      @default(0)
+  metaTitle       String?  @map("meta_title")
+  metaDescription String?  @map("meta_description")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  parent   Category?         @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children Category[]        @relation("CategoryTree")
+  products ProductCategory[]
+
+  @@index([parentId])
+  @@index([path])
+  @@map("categories")
+}
+
+model Product {
+  id              String        @id @default(cuid())
+  brandId         String?       @map("brand_id")
+  title           String
+  slug            String        @unique
+  description     String?
+  status          ProductStatus @default(DRAFT)
+  publishedAt     DateTime?     @map("published_at")
+  metaTitle       String?       @map("meta_title")
+  metaDescription String?       @map("meta_description")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  brand       Brand?              @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  optionTypes ProductOptionType[]
+  variants    Variant[]
+  images      ProductImage[]
+  categories  ProductCategory[]
+  tags        ProductTag[]
+  collections CollectionProduct[]
+
+  @@index([brandId])
+  @@index([status, publishedAt])
+  @@map("products")
+}
+
+model ProductCategory {
+  productId  String @map("product_id")
+  categoryId String @map("category_id")
+
+  product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@id([productId, categoryId])
+  @@index([categoryId])
+  @@map("product_categories")
+}
+
+model ProductOptionType {
+  id        String   @id @default(cuid())
+  productId String   @map("product_id")
+  name      String
+  position  Int      @default(0)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  product Product              @relation(fields: [productId], references: [id], onDelete: Cascade)
+  values  ProductOptionValue[]
+
+  @@unique([productId, name])
+  @@map("product_option_types")
+}
+
+model ProductOptionValue {
+  id           String   @id @default(cuid())
+  optionTypeId String   @map("option_type_id")
+  value        String
+  position     Int      @default(0)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  optionType ProductOptionType    @relation(fields: [optionTypeId], references: [id], onDelete: Cascade)
+  variants   VariantOptionValue[]
+
+  @@unique([optionTypeId, value])
+  @@map("product_option_values")
+}
+
+model Variant {
+  id             String   @id @default(cuid())
+  productId      String   @map("product_id")
+  sku            String   @unique
+  barcode        String?
+  gtin           String?
+  mpn            String?
+  priceMinor     Int      @map("price_minor")
+  compareAtMinor Int?     @map("compare_at_minor")
+  costMinor      Int?     @map("cost_minor")
+  currency       String   @default("USD") @db.VarChar(3)
+  weightGrams    Int?     @map("weight_grams")
+  lengthMm       Int?     @map("length_mm")
+  widthMm        Int?     @map("width_mm")
+  heightMm       Int?     @map("height_mm")
+  position       Int      @default(0)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  product          Product              @relation(fields: [productId], references: [id], onDelete: Cascade)
+  optionValues     VariantOptionValue[]
+  images           ProductImage[]
+  inventoryItem    InventoryItem?
+  supplierProducts SupplierProduct[]
+  cartLines        CartLine[]
+  orderLines       OrderLine[]
+
+  @@index([productId])
+  @@index([mpn])
+  @@map("variants")
+}
+
+model VariantOptionValue {
+  variantId     String @map("variant_id")
+  optionValueId String @map("option_value_id")
+
+  variant     Variant            @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  optionValue ProductOptionValue @relation(fields: [optionValueId], references: [id], onDelete: Cascade)
+
+  @@id([variantId, optionValueId])
+  @@index([optionValueId])
+  @@map("variant_option_values")
+}
+
+// Minimal image record for M1; the full media library (derivatives, folders,
+// alt search) arrives in M3 and will extend, not replace, this table.
+model ProductImage {
+  id         String   @id @default(cuid())
+  productId  String   @map("product_id")
+  variantId  String?  @map("variant_id")
+  storageKey String   @map("storage_key")
+  alt        String?
+  width      Int?
+  height     Int?
+  position   Int      @default(0)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  product Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variant Variant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@index([productId])
+  @@index([variantId])
+  @@map("product_images")
+}
+
+model Tag {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  products ProductTag[]
+
+  @@map("tags")
+}
+
+model ProductTag {
+  productId String @map("product_id")
+  tagId     String @map("tag_id")
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  tag     Tag     @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([productId, tagId])
+  @@index([tagId])
+  @@map("product_tags")
+}
+
+// Manual collections in v1. `isSmart`/`rules` are schema-ready for the v2 rule
+// engine; smart membership will be MATERIALIZED into collection_products by a
+// queued job (never evaluated live) per the standing rules.
+model Collection {
+  id              String   @id @default(cuid())
+  title           String
+  slug            String   @unique
+  description     String?
+  isSmart         Boolean  @default(false) @map("is_smart")
+  rules           Json?
+  position        Int      @default(0)
+  metaTitle       String?  @map("meta_title")
+  metaDescription String?  @map("meta_description")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  products CollectionProduct[]
+
+  @@map("collections")
+}
+
+model CollectionProduct {
+  collectionId String @map("collection_id")
+  productId    String @map("product_id")
+  position     Int    @default(0)
+
+  collection Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  product    Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([collectionId, productId])
+  @@index([productId])
+  @@map("collection_products")
+}
+
+// ---------------------------------------------------------------------------
+// Inventory & suppliers
+// ---------------------------------------------------------------------------
+
+model Location {
+  id        String   @id @default(cuid())
+  code      String   @unique
+  name      String
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  inventoryLevels InventoryLevel[]
+  shipments       Shipment[]
+
+  @@map("locations")
+}
+
+model Supplier {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  name         String
+  contactEmail String?  @map("contact_email")
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  supplierProducts SupplierProduct[]
+  shipments        Shipment[]
+
+  @@map("suppliers")
+}
+
+// The supplier's row for one of our variants. Matching strategy (M4 consumes):
+// primary = supplier_mpn -> variants.mpn; fallback = configurable transform of
+// supplier_sku -> variants.sku, applied ONLY when the primary match misses.
+// variant_id stays NULL for unmatched rows so sync diffs can report them.
+model SupplierProduct {
+  id             String    @id @default(cuid())
+  supplierId     String    @map("supplier_id")
+  variantId      String?   @map("variant_id")
+  supplierSku    String    @map("supplier_sku")
+  supplierMpn    String?   @map("supplier_mpn")
+  supplierTitle  String?   @map("supplier_title")
+  costMinor      Int?      @map("cost_minor")
+  currency       String    @default("USD") @db.VarChar(3)
+  lastSyncedAt   DateTime? @map("last_synced_at")
+  lastSyncSource String?   @map("last_sync_source")
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  variant  Variant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  @@unique([supplierId, supplierSku])
+  @@index([supplierMpn])
+  @@index([variantId])
+  @@map("supplier_products")
+}
+
+// One inventory item per tracked variant; the attach point for per-location
+// levels and (in M4) the immutable stock-movement ledger.
+model InventoryItem {
+  id        String   @id @default(cuid())
+  variantId String   @unique @map("variant_id")
+  tracked   Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  variant Variant          @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  levels  InventoryLevel[]
+
+  @@map("inventory_items")
+}
+
+// available = on_hand - reserved, always computed, never stored (no drift).
+model InventoryLevel {
+  id              String   @id @default(cuid())
+  inventoryItemId String   @map("inventory_item_id")
+  locationId      String   @map("location_id")
+  onHand          Int      @default(0) @map("on_hand")
+  reserved        Int      @default(0)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  location      Location      @relation(fields: [locationId], references: [id], onDelete: Restrict)
+
+  @@unique([inventoryItemId, locationId])
+  @@index([locationId])
+  @@map("inventory_levels")
+}
+
+// ---------------------------------------------------------------------------
+// Customers
+// ---------------------------------------------------------------------------
+
+// Soft delete (deleted_at) is justified HERE and only here: orders must keep
+// their customer link for accounting/history after an account is closed.
+model Customer {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  passwordHash     String?   @map("password_hash")
+  firstName        String?   @map("first_name")
+  lastName         String?   @map("last_name")
+  phone            String?
+  acceptsMarketing Boolean   @default(false) @map("accepts_marketing")
+  deletedAt        DateTime? @map("deleted_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  addresses Address[]
+  carts     Cart[]
+  orders    Order[]
+
+  @@map("customers")
+}
+
+model Address {
+  id                String   @id @default(cuid())
+  customerId        String   @map("customer_id")
+  firstName         String?  @map("first_name")
+  lastName          String?  @map("last_name")
+  company           String?
+  line1             String
+  line2             String?
+  city              String
+  region            String?
+  postalCode        String   @map("postal_code")
+  countryCode       String   @map("country_code") @db.VarChar(2)
+  phone             String?
+  isDefaultShipping Boolean  @default(false) @map("is_default_shipping")
+  isDefaultBilling  Boolean  @default(false) @map("is_default_billing")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@map("addresses")
+}
+
+// ---------------------------------------------------------------------------
+// Carts
+// ---------------------------------------------------------------------------
+
+enum CartStatus {
+  ACTIVE
+  CONVERTED
+  ABANDONED
+
+  @@map("cart_status")
+}
+
+model Cart {
+  id         String     @id @default(cuid())
+  token      String     @unique @default(cuid())
+  customerId String?    @map("customer_id")
+  status     CartStatus @default(ACTIVE)
+  currency   String     @default("USD") @db.VarChar(3)
+  expiresAt  DateTime?  @map("expires_at")
+  createdAt  DateTime   @default(now()) @map("created_at")
+  updatedAt  DateTime   @updatedAt @map("updated_at")
+
+  customer Customer?  @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  lines    CartLine[]
+
+  @@index([customerId])
+  @@index([status, updatedAt])
+  @@map("carts")
+}
+
+// unit_price_minor is a snapshot captured at add-time; totals are always
+// recomputed server-side on every mutation (standing rule).
+model CartLine {
+  id             String   @id @default(cuid())
+  cartId         String   @map("cart_id")
+  variantId      String   @map("variant_id")
+  quantity       Int
+  unitPriceMinor Int      @map("unit_price_minor")
+  currency       String   @default("USD") @db.VarChar(3)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  cart    Cart    @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  variant Variant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([cartId, variantId])
+  @@index([variantId])
+  @@map("cart_lines")
+}
+
+// ---------------------------------------------------------------------------
+// Orders, payments, shipments, refunds
+// ---------------------------------------------------------------------------
+
+enum OrderStatus {
+  PENDING
+  PAID
+  PARTIALLY_FULFILLED
+  FULFILLED
+  CANCELLED
+  REFUNDED
+
+  @@map("order_status")
+}
+
+// Addresses are stored as JSONB SNAPSHOTS (not FKs): an order is an immutable
+// record; editing your address book must never rewrite order history.
+model Order {
+  id              String      @id @default(cuid())
+  orderNumber     Int         @unique @default(autoincrement()) @map("order_number")
+  customerId      String?     @map("customer_id")
+  email           String
+  status          OrderStatus @default(PENDING)
+  currency        String      @default("USD") @db.VarChar(3)
+  subtotalMinor   Int         @map("subtotal_minor")
+  discountMinor   Int         @default(0) @map("discount_minor")
+  shippingMinor   Int         @default(0) @map("shipping_minor")
+  taxMinor        Int         @default(0) @map("tax_minor")
+  totalMinor      Int         @map("total_minor")
+  shippingAddress Json?       @map("shipping_address")
+  billingAddress  Json?       @map("billing_address")
+  note            String?
+  idempotencyKey  String?     @unique @map("idempotency_key")
+  placedAt        DateTime?   @map("placed_at")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+
+  customer  Customer?  @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  lines     OrderLine[]
+  payments  Payment[]
+  shipments Shipment[]
+  refunds   Refund[]
+
+  @@index([customerId])
+  @@index([status, placedAt])
+  @@map("orders")
+}
+
+// title/sku/options are snapshots: order lines must render correctly forever,
+// even after the variant is edited or deleted (variant FK is SetNull).
+model OrderLine {
+  id              String   @id @default(cuid())
+  orderId         String   @map("order_id")
+  variantId       String?  @map("variant_id")
+  title           String
+  sku             String
+  optionsSnapshot Json?    @map("options_snapshot")
+  quantity        Int
+  unitPriceMinor  Int      @map("unit_price_minor")
+  totalMinor      Int      @map("total_minor")
+  currency        String   @default("USD") @db.VarChar(3)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  order         Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  variant       Variant?       @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  shipmentLines ShipmentLine[]
+
+  @@index([orderId])
+  @@index([variantId])
+  @@map("order_lines")
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  PARTIALLY_REFUNDED
+  REFUNDED
+  VOIDED
+  FAILED
+
+  @@map("payment_status")
+}
+
+model Payment {
+  id               String        @id @default(cuid())
+  orderId          String        @map("order_id")
+  gateway          String
+  gatewayPaymentId String?       @map("gateway_payment_id")
+  status           PaymentStatus @default(PENDING)
+  amountMinor      Int           @map("amount_minor")
+  currency         String        @default("USD") @db.VarChar(3)
+  createdAt        DateTime      @default(now()) @map("created_at")
+  updatedAt        DateTime      @updatedAt @map("updated_at")
+
+  order   Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  refunds Refund[]
+
+  @@index([orderId])
+  @@index([gateway, gatewayPaymentId])
+  @@map("payments")
+}
+
+enum ShipmentStatus {
+  PENDING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+
+  @@map("shipment_status")
+}
+
+// Dropship model: a shipment originates from a supplier warehouse (supplier_id
+// + location_id both nullable to also support future self-fulfillment).
+model Shipment {
+  id             String         @id @default(cuid())
+  orderId        String         @map("order_id")
+  supplierId     String?        @map("supplier_id")
+  locationId     String?        @map("location_id")
+  status         ShipmentStatus @default(PENDING)
+  carrier        String?
+  trackingNumber String?        @map("tracking_number")
+  shippedAt      DateTime?      @map("shipped_at")
+  deliveredAt    DateTime?      @map("delivered_at")
+  createdAt      DateTime       @default(now()) @map("created_at")
+  updatedAt      DateTime       @updatedAt @map("updated_at")
+
+  order    Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  supplier Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  location Location?      @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  lines    ShipmentLine[]
+
+  @@index([orderId])
+  @@index([supplierId])
+  @@index([locationId])
+  @@map("shipments")
+}
+
+model ShipmentLine {
+  shipmentId  String @map("shipment_id")
+  orderLineId String @map("order_line_id")
+  quantity    Int
+
+  shipment  Shipment  @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  orderLine OrderLine @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
+
+  @@id([shipmentId, orderLineId])
+  @@index([orderLineId])
+  @@map("shipment_lines")
+}
+
+enum RefundStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+
+  @@map("refund_status")
+}
+
+model Refund {
+  id              String       @id @default(cuid())
+  orderId         String       @map("order_id")
+  paymentId       String       @map("payment_id")
+  status          RefundStatus @default(PENDING)
+  amountMinor     Int          @map("amount_minor")
+  currency        String       @default("USD") @db.VarChar(3)
+  reason          String?
+  gatewayRefundId String?      @map("gateway_refund_id")
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([paymentId])
+  @@map("refunds")
 }
