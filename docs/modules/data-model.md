@@ -1,0 +1,254 @@
+# M1 — Core Data Model
+
+Status: complete. Schema lives in
+[packages/db/prisma/schema.prisma](../../packages/db/prisma/schema.prisma);
+migrations in `packages/db/prisma/migrations/`.
+
+28 tables. Every rule in this document is enforced by
+[`src/schema.test.ts`](../../packages/db/src/schema.test.ts), which introspects
+the real Postgres schema rather than the Prisma file — a future migration that
+breaks a convention fails the suite.
+
+## ER diagram
+
+```mermaid
+erDiagram
+    brands ||--o{ products : "supplies"
+    categories ||--o{ categories : "parent of"
+    categories ||--o{ product_categories : ""
+    products ||--o{ product_categories : ""
+    products ||--o{ product_option_types : "defines"
+    product_option_types ||--o{ product_option_values : "allows"
+    products ||--o{ variants : "sells as"
+    variants ||--o{ variant_option_values : ""
+    product_option_values ||--o{ variant_option_values : ""
+    products ||--o{ product_images : "shows"
+    variants ||--o{ product_images : "shows"
+    products ||--o{ product_tags : ""
+    tags ||--o{ product_tags : ""
+    collections ||--o{ collection_products : ""
+    products ||--o{ collection_products : ""
+
+    variants ||--|| inventory_items : "tracked by"
+    inventory_items ||--o{ inventory_levels : "held at"
+    locations ||--o{ inventory_levels : "stocks"
+    suppliers ||--o{ supplier_products : "offers"
+    variants ||--o{ supplier_products : "matched to"
+
+    customers ||--o{ addresses : "ships to"
+    customers ||--o{ carts : "fills"
+    customers ||--o{ orders : "places"
+    carts ||--o{ cart_lines : "holds"
+    variants ||--o{ cart_lines : ""
+
+    orders ||--o{ order_lines : "itemizes"
+    variants ||--o{ order_lines : ""
+    orders ||--o{ payments : "charged by"
+    orders ||--o{ shipments : "fulfilled by"
+    suppliers ||--o{ shipments : "ships"
+    locations ||--o{ shipments : "ships from"
+    shipments ||--o{ shipment_lines : "contains"
+    order_lines ||--o{ shipment_lines : ""
+    orders ||--o{ refunds : "refunded by"
+    payments ||--o{ refunds : "reverses"
+
+    products {
+        string id PK
+        string brand_id FK
+        string slug UK
+        enum status
+        datetime published_at
+    }
+    variants {
+        string id PK
+        string product_id FK
+        string sku UK
+        string mpn "supplier match key"
+        int price_minor
+        string currency
+    }
+    inventory_levels {
+        string id PK
+        string inventory_item_id FK
+        string location_id FK
+        int on_hand
+        int reserved
+    }
+    supplier_products {
+        string id PK
+        string supplier_id FK
+        string variant_id FK "nullable when unmatched"
+        string supplier_sku
+        string supplier_mpn
+        datetime last_synced_at
+        string last_sync_source
+    }
+    orders {
+        string id PK
+        int order_number UK
+        string customer_id FK
+        enum status
+        int total_minor
+        string idempotency_key UK
+        json shipping_address "snapshot"
+    }
+```
+
+## Design decisions
+
+### Categories use a materialized path, not a nested set
+
+`categories.path` holds `/wheels/alloy/`. Reads are prefix scans
+(`WHERE path LIKE '/wheels/%'`), which the `path` index serves directly.
+
+The alternative, a nested set (`lft`/`rgt`), makes subtree reads marginally
+faster but rewrites **half the table** on every insert or move. This catalog is
+2–3 levels deep with a handful of categories that change rarely, so the nested
+set's write cost buys nothing. A materialized path also survives being edited by
+hand, which matters for a solo operator.
+
+Cost, stated honestly: moving a category rewrites the `path` of its descendants.
+That is a bounded, rare operation here.
+
+### Money
+
+Every monetary column is `*_minor` (integer minor units) beside a `currency`
+column. Tests assert three things: no `double precision`, `real`, `numeric`, or
+`money` column exists **anywhere** in the schema; every `*_minor` column is an
+`integer`; and every table holding money also has a `currency` column.
+
+Arithmetic lives only in `packages/shared` money utilities.
+
+### Availability is computed, never stored
+
+`inventory_levels` stores `on_hand` and `reserved`. `available` is
+`on_hand - reserved`, computed at read time. There is deliberately **no**
+`available` column — a stored copy is a value that can drift from its inputs,
+and this is the number the storefront, the GMC feed, and cart validation all
+depend on agreeing about. A test asserts the column's absence.
+
+### Order data is snapshotted, not joined
+
+- `orders.shipping_address` / `billing_address` are JSONB snapshots, not FKs to
+  `addresses`. Editing your address book must never rewrite order history.
+- `order_lines` copies `title`, `sku`, and `options_snapshot` from the variant,
+  and its `variant_id` FK is `ON DELETE SET NULL`. A deleted product must not
+  destroy the record of what was sold.
+
+An order is an accounting record. It is immutable by construction.
+
+### Soft deletes: customers only
+
+`deleted_at` exists on exactly one table, `customers`, because orders must keep
+their customer link for accounting and history after an account closes. A test
+asserts no other table has the column — everything else is hard-deleted, so
+"deleted" needs no interpretation and queries need no filter.
+
+### Supplier matching
+
+`supplier_products` is the supplier's row for one of our variants.
+
+- **Primary match:** `supplier_mpn` → `variants.mpn` (indexed both sides).
+- **Fallback:** a configurable per-supplier transform of `supplier_sku` →
+  `variants.sku`, applied **only** when the primary match misses (M4).
+- `variant_id` is **nullable**: an unmatched supplier row still gets stored so
+  the M4 dry-run diff can report it instead of silently dropping it.
+- `@@unique([supplier_id, supplier_sku])` is the sync upsert key and is what
+  structurally prevents one supplier's file from touching another's rows.
+- `last_synced_at` / `last_sync_source` record provenance on every row.
+
+The seed deliberately leaves some car-care rows with a null `supplier_mpn` so
+M4's fallback path has data to exercise.
+
+### Dropship-shaped fulfillment
+
+`shipments` carries both `supplier_id` and `location_id`, both nullable. Orders
+split into one shipment per supplier warehouse (FL/TX). Nullable columns leave
+room for self-fulfillment later without a migration.
+
+## Indexes and the query each serves
+
+| Table                   | Index                                          | Serves                                            |
+| ----------------------- | ---------------------------------------------- | ------------------------------------------------- |
+| `products`              | `(brand_id)`                                   | brand landing pages                               |
+| `products`              | `(status, published_at)`                       | storefront list: active + published, newest first |
+| `products`              | `slug` unique                                  | product page lookup by URL                        |
+| `categories`            | `(parent_id)`                                  | child category lookup                             |
+| `categories`            | `(path)`                                       | subtree prefix scan for a category page           |
+| `product_categories`    | PK `(product_id, category_id)`                 | a product's categories                            |
+| `product_categories`    | `(category_id)`                                | category listing page                             |
+| `variants`              | `(product_id)`                                 | variant load on the product page                  |
+| `variants`              | `(mpn)`                                        | M4 supplier MPN match                             |
+| `variants`              | `sku` unique                                   | CSV import and sync SKU lookup                    |
+| `variant_option_values` | `(option_value_id)`                            | filter by option (size, finish)                   |
+| `product_images`        | `(product_id)`, `(variant_id)`                 | gallery render                                    |
+| `product_tags`          | `(tag_id)`                                     | tag listing page                                  |
+| `collection_products`   | PK `(collection_id, product_id)`               | collection page in position order                 |
+| `collection_products`   | `(product_id)`                                 | "which collections is this product in"            |
+| `supplier_products`     | `(supplier_id, supplier_sku)` unique           | sync upsert key                                   |
+| `supplier_products`     | `(supplier_mpn)`                               | primary sync match                                |
+| `supplier_products`     | `(variant_id)`                                 | reverse lookup: suppliers for a variant           |
+| `inventory_items`       | `variant_id` unique                            | availability lookup                               |
+| `inventory_levels`      | `(inventory_item_id, location_id)` unique      | per-location level upsert                         |
+| `inventory_levels`      | `(location_id)`                                | per-warehouse stock reports                       |
+| `addresses`             | `(customer_id)`                                | account address book                              |
+| `carts`                 | `(customer_id)`                                | cart merge on login                               |
+| `carts`                 | `(status, updated_at)`                         | abandoned-cart sweep job                          |
+| `cart_lines`            | `(cart_id, variant_id)` unique                 | add-to-cart upsert                                |
+| `cart_lines`            | `(variant_id)`                                 | reservation release                               |
+| `orders`                | `(customer_id)`                                | customer order history                            |
+| `orders`                | `(status, placed_at)`                          | admin order list                                  |
+| `orders`                | `idempotency_key` unique                       | duplicate order-submit protection                 |
+| `orders`                | `order_number` unique                          | human-facing order lookup                         |
+| `order_lines`           | `(order_id)`                                   | order detail                                      |
+| `order_lines`           | `(variant_id)`                                 | product sales reporting                           |
+| `payments`              | `(order_id)`                                   | order payment history                             |
+| `payments`              | `(gateway, gateway_payment_id)`                | Stripe webhook → payment lookup                   |
+| `shipments`             | `(order_id)`, `(supplier_id)`, `(location_id)` | fulfillment queues per supplier                   |
+| `shipment_lines`        | `(order_line_id)`                              | fulfilled-quantity rollup                         |
+| `refunds`               | `(order_id)`, `(payment_id)`                   | refund history                                    |
+
+A test asserts that **every** foreign key in the database is the leading column
+of some index, so this table cannot silently fall out of date.
+
+## Adding `store_id` later (v3 multi-tenancy)
+
+Not built now (ADR 0002). The retrofit path, so nothing here forecloses it:
+
+1. Add `stores`, then a nullable `store_id` to every root-owned table
+   (`products`, `collections`, `categories`, `customers`, `orders`, `carts`,
+   `locations`, `suppliers`, `tags`, `brands`). Child tables reach their store
+   through their parent and need no column.
+2. Backfill every row to the single existing store, then set `NOT NULL`.
+3. Change scoped unique constraints to composites: `products.slug` becomes
+   `(store_id, slug)`, likewise `variants.sku`, `categories.slug`,
+   `collections.slug`, `customers.email`, `locations.code`, `suppliers.code`.
+   **This is the only genuinely invasive step**, which is why the uniques above
+   are single-column today rather than spread across composite keys that would
+   need rebuilding anyway.
+4. Prepend `store_id` to the leading position of hot-path indexes.
+5. Enforce scoping in one place — the service layer's base query builder — plus
+   Postgres row-level security as a backstop.
+
+The reason this is deferrable: every step is mechanical. Building tenancy into
+an application that does not yet work would tax every query in every module for
+a second store that may never exist.
+
+## Verifying
+
+```bash
+docker compose up -d
+pnpm --filter @pgautohub/db test
+```
+
+The suite provisions a dedicated `pgautohub_test` database: create if absent →
+`prisma migrate deploy` → seed. Nothing in the test path drops a database or a
+schema, so running tests can never destroy development data.
+
+To re-prove that migrations apply to a genuinely empty database — worth doing
+before a release — reset it by hand. This **destroys all data** in the target
+database and must never be pointed at production:
+
+```bash
+pnpm --filter @pgautohub/db exec prisma migrate reset --force
+```

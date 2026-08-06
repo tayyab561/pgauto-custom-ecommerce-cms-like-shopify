@@ -74,8 +74,12 @@ Hardening pass every 2–3 modules; pre-launch pass (security/observability/depl
 
 ## Current Status
 
-- **Last session:** Session 1 / M0 (2026-08-05) — monorepo scaffold complete. pnpm workspaces + Turborepo; apps `api` (NestJS, health endpoint at `/api/v1/health`), `storefront` (Next.js :3000), `admin` (Next.js :3001, Refine deferred to M3); packages `shared` (money utils), `db` (Prisma wired, no models yet). ESLint 9 flat config + Prettier + husky/lint-staged pre-commit. Docker Compose: postgres:17, redis:8, minio.
-- **Verified:** `pnpm test` 5/5 suites pass, `pnpm lint` 5/5 pass, `pnpm build` 5/5 pass, health endpoint returns 200 from the built API.
-- **Environment note:** Node 24.19.0 + pnpm 11.20 installed 2026-08-05 via winget/npm. Docker Desktop 4.85.0 (per-user install at `%LOCALAPPDATA%\Programs\DockerDesktop`) verified 2026-08-05: `docker compose up -d` — postgres, redis, minio all healthy. M0 fully complete.
-- **Next up:** M1 — core data model (Session 2 prompt).
-- **Open questions:** none blocking M1.
+- **Last session:** Session 2 / M1 (2026-08-06) — core data model complete. 28 tables in `packages/db/prisma/schema.prisma` covering catalog, inventory (per-location levels), suppliers, customers, carts, orders, payments, shipments, refunds. Two migrations applied (`init`, `join_table_timestamps`). Seed: 50 products / 170 variants / 340 inventory levels / 170 supplier products across 2 locations (FL, TX) and 2 suppliers. Docs: [docs/modules/data-model.md](docs/modules/data-model.md) (ER diagram, index-to-query table, `store_id` retrofit path).
+- **Verified:** `pnpm lint` 5/5, `pnpm test` 5/5 (22 db tests), `pnpm build` 5/5. DB tests are integration tests against a real `pgautohub_test` database and assert the constitution: every table has timestamps, no float/numeric column exists anywhere, every `*_minor` is an integer beside a `currency` column, every FK is the leading column of an index, `available` is not stored, `deleted_at` exists only on `customers`, no `store_id`, and the ER diagram lists every model.
+- **Environment notes:**
+  - Node 24.19.0 + pnpm 11.20 (winget/npm, 2026-08-05). Docker Desktop 4.85.0 at `%LOCALAPPDATA%\Programs\DockerDesktop` — **not** on PATH by default; its CLI is at `%LOCALAPPDATA%\Programs\DockerDesktop\resources\bin\docker.exe`.
+  - Containers do not auto-start: run `docker compose up -d` at the start of each session or the DB tests fail.
+  - `prisma migrate dev` hangs when run non-interactively (it waits on a prompt). Use `prisma migrate deploy` in scripts; use `--create-only` when a migration needs hand-editing (e.g. adding a NOT NULL column to a populated table needs a DEFAULT for backfill).
+  - `prisma migrate reset` is blocked for AI agents without explicit user consent. Test setup is deliberately non-destructive (create-if-absent + `migrate deploy` + seed); run reset by hand when you want a from-empty migration check.
+- **Next up:** M2 — auth, RBAC, audit log (Session 3 prompt).
+- **Open questions:** none blocking M2.

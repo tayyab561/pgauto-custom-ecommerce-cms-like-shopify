@@ -91,8 +91,10 @@ model Product {
 }
 
 model ProductCategory {
-  productId  String @map("product_id")
-  categoryId String @map("category_id")
+  productId  String   @map("product_id")
+  categoryId String   @map("category_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
 
   product  Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
   category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
@@ -165,8 +167,10 @@ model Variant {
 }
 
 model VariantOptionValue {
-  variantId     String @map("variant_id")
-  optionValueId String @map("option_value_id")
+  variantId     String   @map("variant_id")
+  optionValueId String   @map("option_value_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
 
   variant     Variant            @relation(fields: [variantId], references: [id], onDelete: Cascade)
   optionValue ProductOptionValue @relation(fields: [optionValueId], references: [id], onDelete: Cascade)
@@ -210,8 +214,10 @@ model Tag {
 }
 
 model ProductTag {
-  productId String @map("product_id")
-  tagId     String @map("tag_id")
+  productId String   @map("product_id")
+  tagId     String   @map("tag_id")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
   tag     Tag     @relation(fields: [tagId], references: [id], onDelete: Cascade)
@@ -243,9 +249,11 @@ model Collection {
 }
 
 model CollectionProduct {
-  collectionId String @map("collection_id")
-  productId    String @map("product_id")
-  position     Int    @default(0)
+  collectionId String   @map("collection_id")
+  productId    String   @map("product_id")
+  position     Int      @default(0)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
 
   collection Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
   product    Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
@@ -587,9 +595,11 @@ model Shipment {
 }
 
 model ShipmentLine {
-  shipmentId  String @map("shipment_id")
-  orderLineId String @map("order_line_id")
+  shipmentId  String   @map("shipment_id")
+  orderLineId String   @map("order_line_id")
   quantity    Int
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
   shipment  Shipment  @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   orderLine OrderLine @relation(fields: [orderLineId], references: [id], onDelete: Cascade)
