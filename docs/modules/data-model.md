@@ -132,7 +132,10 @@ erDiagram
 
 `audit_logs` has no foreign key to `admin_users` on purpose: the trail must
 remain readable after an actor is deleted, so the actor's id and email are
-recorded as values rather than as a reference. `admin_users` holds identity
+recorded as values rather than as a reference. It is also **append-only in
+the database**: triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on every
+connection, the application's included (migration
+`20261205090000_audit_log_append_only`, hardening pass 1). `admin_users` holds identity
 only — sessions live in Redis (ADR 0003), which is what makes revocation
 immediate.
 

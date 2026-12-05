@@ -6,6 +6,7 @@ import {
   createSeededVariant,
   resetTestRedis,
   type Harness,
+  RUN_TOKEN,
 } from '../../test/harness';
 import { ImportService } from './import.service';
 
@@ -39,7 +40,7 @@ afterAll(async () => {
 describe('analyze (dry run)', () => {
   it('classifies rows and writes nothing to the catalog', async () => {
     const existing = await createSeededVariant(h.prisma, 10000);
-    const newSku = `IMPORT-NEW-${process.pid}`;
+    const newSku = `IMPORT-NEW-${RUN_TOKEN}`;
 
     const productsBefore = await h.prisma.product.count();
     const variantsBefore = await h.prisma.variant.count();
@@ -71,8 +72,8 @@ describe('analyze (dry run)', () => {
       actor,
       csv([
         'sku,title,price_minor',
-        `IMPORT-OK-${process.pid},Good Row,1999`,
-        `IMPORT-BAD-${process.pid},Bad Row,19.99`,
+        `IMPORT-OK-${RUN_TOKEN},Good Row,1999`,
+        `IMPORT-BAD-${RUN_TOKEN},Bad Row,19.99`,
       ]),
     );
     const analyzed = await imports.analyze(run.id);
@@ -84,7 +85,7 @@ describe('analyze (dry run)', () => {
       action: string;
       message?: string;
     }>;
-    const bad = report.find((r) => r.sku === `IMPORT-BAD-${process.pid}`);
+    const bad = report.find((r) => r.sku === `IMPORT-BAD-${RUN_TOKEN}`);
     expect(bad?.action).toBe('error');
     expect(bad?.message).toMatch(/minor units/i);
   });
@@ -102,7 +103,7 @@ describe('analyze (dry run)', () => {
 describe('apply (commit)', () => {
   it('creates new products and updates existing variants, skipping error rows', async () => {
     const existing = await createSeededVariant(h.prisma, 5000);
-    const newSku = `IMPORT-APPLY-${process.pid}`;
+    const newSku = `IMPORT-APPLY-${RUN_TOKEN}`;
 
     const run = await imports.startImport(
       actor,
@@ -136,7 +137,7 @@ describe('apply (commit)', () => {
   it('refuses to apply a run that is not preview-ready', async () => {
     const run = await imports.startImport(
       actor,
-      csv(['sku,title,price_minor', `IMPORT-RAW-${process.pid},Raw,1000`]),
+      csv(['sku,title,price_minor', `IMPORT-RAW-${RUN_TOKEN},Raw,1000`]),
     );
     // Never analyzed, so still ANALYZING — apply must be refused.
     await expect(imports.requestApply(actor, run.id)).rejects.toThrow();

@@ -12,13 +12,21 @@ export class ZodBody<T> implements PipeTransform<unknown, T> {
   transform(value: unknown): T {
     const result = this.schema.safeParse(value);
     if (result.success) return result.data;
-
-    throw new BadRequestException({
-      message: 'Validation failed',
-      errors: result.error.issues.map((issue) => ({
-        path: issue.path.join('.'),
-        message: issue.message,
-      })),
-    });
+    throw validationError(result.error.issues);
   }
+}
+
+/** Same as ZodBody, for `@Query()`: a bad query string is a 400, not a 500. */
+export class ZodQuery<T> extends ZodBody<T> {}
+
+export function validationError(
+  issues: ReadonlyArray<{ path: PropertyKey[]; message: string }>,
+): BadRequestException {
+  return new BadRequestException({
+    message: 'Validation failed',
+    errors: issues.map((issue) => ({
+      path: issue.path.map(String).join('.'),
+      message: issue.message,
+    })),
+  });
 }

@@ -1,5 +1,11 @@
 import { Body, Controller, Get, Param, Patch, Post, UseGuards } from '@nestjs/common';
-import { createAdminUserSchema, type Actor, type CreateAdminUserInput } from '@pgautohub/shared';
+import {
+  createAdminUserSchema,
+  setAdminActiveSchema,
+  type Actor,
+  type CreateAdminUserInput,
+  type SetAdminActiveInput,
+} from '@pgautohub/shared';
 import { ZodBody } from '../common/zod-body.pipe';
 import { AdminUsersService } from './admin-users.service';
 import { AdminSessionGuard } from './guards/admin-session.guard';
@@ -31,8 +37,8 @@ export class AdminUsersController {
   setActive(
     @CurrentActor() actor: Actor,
     @Param('id') id: string,
-    @Body() body: { isActive: boolean },
+    @Body(new ZodBody(setAdminActiveSchema)) body: SetAdminActiveInput,
   ) {
-    return this.adminUsers.setActive(actor, id, Boolean(body.isActive));
+    return this.adminUsers.setActive(actor, id, body.isActive);
   }
 }

@@ -56,6 +56,16 @@ POST /media ─► detect type from bytes ─► sha256 ─► seen before? ─�
 - **A failed asset says why.** The error goes in `failure_note` rather than
   leaving the asset stuck in PENDING.
 
+**Deletion removes the row first, then the bytes.** The row is deleted only
+if no product uses it, in one transaction with its audit entry; storage is
+cleaned up afterwards, and a storage failure only leaves an orphaned object.
+
+**Orphan cleanup runs daily at 03:30** from the worker (a BullMQ job
+scheduler, upserted on boot). It deletes assets unattached for longer than
+`MEDIA_ORPHAN_CLEANUP_HOURS` (default 30 days, minimum 24), as the `SYSTEM`
+actor, with an audit entry per asset. Added in
+[hardening pass 1](hardening-1.md).
+
 Jobs retry 3 times with exponential backoff, which covers a restarting storage
 server. The worker processes one job at a time per queue: sharp is CPU-bound,
 and running several at once on a small VPS would starve the web process.
@@ -96,10 +106,6 @@ Production uses S3 itself; only `S3_ENDPOINT` and the credentials change.
 
 ## Known gaps, deliberately deferred
 
-- **Orphan cleanup is never scheduled.** `media.cleanup-orphans` is
-  implemented with a dry-run mode, and the worker handles it, but nothing
-  enqueues it yet. It also writes no audit entry, unlike a manual delete.
-  Schedule it, with an audit entry, in the hardening pass.
 - **No CDN or public derivative URLs yet.** Serving images to shoppers arrives
   with the storefront in M8.
 - **Animated GIFs are flattened** to a single frame in the derivatives.

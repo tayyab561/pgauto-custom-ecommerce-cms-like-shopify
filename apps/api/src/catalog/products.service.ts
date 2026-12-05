@@ -197,15 +197,17 @@ export class ProductsService {
         });
       }
 
+      await this.audit.record(
+        {
+          actor,
+          action: 'product.created',
+          subjectType: 'product',
+          subjectId: created.id,
+          after: { title: created.title, handle: created.slug, status: created.status },
+        },
+        tx,
+      );
       return created;
-    });
-
-    await this.audit.record({
-      actor,
-      action: 'product.created',
-      subjectType: 'product',
-      subjectId: product.id,
-      after: { title: product.title, handle: product.slug, status: product.status },
     });
     this.events.emit('product.created', {
       productId: product.id,
@@ -243,18 +245,7 @@ export class ProductsService {
     }
     if (input.publishedAt !== undefined) data.publishedAt = input.publishedAt ?? null;
 
-    const after = await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.product.update({ where: { id }, data });
-      if (input.categoryIds !== undefined) {
-        await tx.productCategory.deleteMany({ where: { productId: id } });
-        await tx.productCategory.createMany({
-          data: input.categoryIds.map((categoryId) => ({ productId: id, categoryId })),
-        });
-      }
-      return updated;
-    });
-
-    const changed = this.changedKeys(before, after, [
+    const trackedKeys = [
       'title',
       'slug',
       'description',
@@ -263,16 +254,31 @@ export class ProductsService {
       'publishedAt',
       'metaTitle',
       'metaDescription',
-    ]);
+    ];
 
-    await this.audit.record({
-      actor,
-      action: 'product.updated',
-      subjectType: 'product',
-      subjectId: id,
-      before: this.pick(before, changed),
-      after: this.pick(after, changed),
+    const { after, changed } = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.product.update({ where: { id }, data });
+      if (input.categoryIds !== undefined) {
+        await tx.productCategory.deleteMany({ where: { productId: id } });
+        await tx.productCategory.createMany({
+          data: input.categoryIds.map((categoryId) => ({ productId: id, categoryId })),
+        });
+      }
+      const changed = this.changedKeys(before, updated, trackedKeys);
+      await this.audit.record(
+        {
+          actor,
+          action: 'product.updated',
+          subjectType: 'product',
+          subjectId: id,
+          before: this.pick(before, changed),
+          after: this.pick(updated, changed),
+        },
+        tx,
+      );
+      return { after: updated, changed };
     });
+
     this.events.emit('product.updated', { productId: id, handle: after.slug, changed });
     if (before.status !== after.status) {
       this.events.emit('product.status_changed', {
@@ -291,14 +297,18 @@ export class ProductsService {
     const product = await this.prisma.product.findUnique({ where: { id } });
     if (!product) throw new NotFoundException('Product not found');
 
-    await this.prisma.product.delete({ where: { id } });
-
-    await this.audit.record({
-      actor,
-      action: 'product.deleted',
-      subjectType: 'product',
-      subjectId: id,
-      before: { title: product.title, handle: product.slug, status: product.status },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.product.delete({ where: { id } });
+      await this.audit.record(
+        {
+          actor,
+          action: 'product.deleted',
+          subjectType: 'product',
+          subjectId: id,
+          before: { title: product.title, handle: product.slug, status: product.status },
+        },
+        tx,
+      );
     });
     this.events.emit('product.deleted', { productId: id, handle: product.slug });
   }

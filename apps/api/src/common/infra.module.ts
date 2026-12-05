@@ -5,6 +5,7 @@ import { AuthzService } from './authz.service';
 import { DomainEventsService } from './domain-events.service';
 import { StorageService } from './storage.service';
 import { QueueService } from './queue.service';
+import { JobActorService } from './job-actor.service';
 
 @Global()
 @Module({
@@ -15,6 +16,7 @@ import { QueueService } from './queue.service';
     DomainEventsService,
     StorageService,
     QueueService,
+    JobActorService,
   ],
   exports: [
     PrismaService,
@@ -23,6 +25,7 @@ import { QueueService } from './queue.service';
     DomainEventsService,
     StorageService,
     QueueService,
+    JobActorService,
   ],
 })
 export class InfraModule {}

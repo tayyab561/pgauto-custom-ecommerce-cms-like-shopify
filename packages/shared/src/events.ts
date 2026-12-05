@@ -10,6 +10,7 @@ export interface DomainEventMap {
   'admin.logged_out': { adminUserId: string };
   'admin.created': { adminUserId: string; email: string; role: string };
   'admin.password_changed': { adminUserId: string };
+  'admin.active_changed': { adminUserId: string; isActive: boolean };
   'admin.totp_enabled': { adminUserId: string };
   'admin.totp_disabled': { adminUserId: string };
   'customer.registered': { customerId: string; email: string };
@@ -32,6 +33,7 @@ export interface DomainEventMap {
   'variant.updated': { variantId: string; sku: string; changed: string[] };
   'media.uploaded': { mediaAssetId: string; filename: string; bytes: number };
   'media.derivatives_ready': { mediaAssetId: string; derivativeCount: number };
+  'media.updated': { mediaAssetId: string };
   'media.deleted': { mediaAssetId: string };
   'import.analyzed': { importRunId: string; totalRows: number; errorCount: number };
   'import.applied': { importRunId: string; createCount: number; updateCount: number };

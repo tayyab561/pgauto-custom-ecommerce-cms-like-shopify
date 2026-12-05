@@ -79,6 +79,9 @@ Statuses: `ANALYZING → PREVIEW_READY → APPLYING → APPLIED`, or `FAILED` wi
 - **Columns.** Required: `sku`, `title`, `price_minor`. Optional: `handle`,
   `status`, `compare_at_minor`, `cost_minor`, `barcode`, `gtin`, `mpn`,
   `weight_grams`. Headers are trimmed and lower-cased.
+- **Every row is validated with `importRowSchema`** (`packages/shared`). A
+  decimal or negative value in any numeric column, or an unknown `status`, is
+  an error row. A blank optional cell means "leave as is", never "clear".
 - **A missing required column fails the whole run.** A bad row does not: it
   becomes an `error` row in the report and is skipped on apply. One bad row in
   five thousand shouldn't discard the other 4,999.
@@ -89,8 +92,16 @@ Statuses: `ANALYZING → PREVIEW_READY → APPLYING → APPLIED`, or `FAILED` wi
 - **Apply re-reads and re-diffs** instead of trusting the stored report,
   because the catalog may have changed between preview and apply.
 - **Whoever confirms the apply is the audited actor**, even though a worker
-  does the writing. The job carries their id and email, and falls back to
-  `SYSTEM` only when none is known.
+  does the writing. The job carries only their id; the worker reloads them
+  and uses their _current_ role, refusing a deactivated admin.
+- **Each written row is audited and announced like an API edit**
+  (`product.created`, `variant.updated`, `variant.price_changed`,
+  `product.updated`), in its own transaction. Rows with no change are
+  reported as `unchanged` and not written.
+- **An import is applied at most once**: confirming is a compare-and-set
+  from `PREVIEW_READY`, and the worker only applies a run in `APPLYING`.
+- **The export is formula-safe**: text cells starting with `=`, `+`, `-` or
+  `@` get a leading `'`, which the importer strips again.
 
 This is the same dry-run-then-commit discipline M4's supplier sync requires,
 built here first on a lower-stakes input.
@@ -176,8 +187,6 @@ curl -b jar.txt -X POST http://localhost:4000/api/v1/imports/<RUN_ID>/apply
 
 ## Known gaps, deliberately deferred
 
-- **The import controller has no HTTP-level test.** The service is tested
-  directly through every phase; the multipart route is a thin wrapper over it.
 - **The import can't set option types.** A CSV row creates a single-variant
   product. Multi-option products are created through the API or the admin.
 - **No hard row limit on imports**, only the 20 MB file cap. Rows are diffed in

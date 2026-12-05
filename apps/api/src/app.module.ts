@@ -5,8 +5,17 @@ import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { MediaModule } from './media/media.module';
+import { JobsModule } from './jobs/jobs.module';
 
 @Module({
-  imports: [InfraModule, AuditModule, AuthModule, CatalogModule, MediaModule, HealthModule],
+  imports: [
+    InfraModule,
+    AuditModule,
+    AuthModule,
+    CatalogModule,
+    MediaModule,
+    JobsModule,
+    HealthModule,
+  ],
 })
 export class AppModule {}

@@ -94,9 +94,124 @@ export const updateMediaSchema = z.object({
     .optional(),
 });
 
+/** Multipart fields sent alongside an upload. */
+export const uploadMediaSchema = updateMediaSchema.strict();
+export type UploadMediaInput = z.infer<typeof uploadMediaSchema>;
+
 export const listMediaQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   perPage: z.coerce.number().int().min(1).max(100).default(50),
   search: z.string().trim().max(200).optional(),
   folder: z.string().trim().max(200).optional(),
 });
+export type ListMediaQuery = z.infer<typeof listMediaQuerySchema>;
+
+// ---------------------------------------------------------------------------
+// CSV import rows
+// ---------------------------------------------------------------------------
+
+/**
+ * A whole-number CSV cell. Spreadsheets hand over strings, so the parse is
+ * done here, once, instead of with `Number()` scattered through the importer.
+ * A decimal in a `_minor` column almost always means someone exported dollars;
+ * it is an error, never a rounding.
+ */
+function csvInteger(column: string, max: number) {
+  return z.string().transform((raw, ctx) => {
+    const value = raw.trim();
+    if (!/^-?\d+(\.\d+)?$/.test(value)) {
+      ctx.addIssue({ code: 'custom', message: `${column} "${value}" is not a number` });
+      return z.NEVER;
+    }
+    if (value.includes('.')) {
+      ctx.addIssue({
+        code: 'custom',
+        message: column.endsWith('_minor')
+          ? `${column} "${value}" must be whole minor units (cents), not a decimal`
+          : `${column} "${value}" must be a whole number`,
+      });
+      return z.NEVER;
+    }
+    const parsed = Number(value);
+    if (parsed < 0) {
+      ctx.addIssue({ code: 'custom', message: `${column} must not be negative` });
+      return z.NEVER;
+    }
+    if (parsed > max) {
+      ctx.addIssue({ code: 'custom', message: `${column} must be at most ${max}` });
+      return z.NEVER;
+    }
+    return parsed;
+  });
+}
+
+/** Empty or absent cell → undefined ("leave as is"); anything else must parse. */
+function optionalCsvInteger(column: string, max: number) {
+  return z
+    .string()
+    .optional()
+    .transform((raw) => (raw === undefined || raw.trim() === '' ? undefined : raw))
+    .pipe(csvInteger(column, max).optional());
+}
+
+function optionalCsvText(max: number) {
+  return z
+    .string()
+    .optional()
+    .transform((raw) => (raw === undefined || raw.trim() === '' ? undefined : raw.trim()))
+    .pipe(z.string().max(max).optional());
+}
+
+/**
+ * One CSV import row, after header normalisation. Error messages are what the
+ * operator reads in the dry-run report, so they name the column.
+ */
+export const importRowSchema = z.object({
+  sku: z
+    .string({ error: 'Missing sku' })
+    .trim()
+    .min(1, 'Missing sku')
+    .max(64, 'sku must be at most 64 characters'),
+  title: z
+    .string({ error: 'Missing title' })
+    .trim()
+    .min(1, 'Missing title')
+    .max(200, 'title must be at most 200 characters'),
+  price_minor: z
+    .string({ error: 'Missing price_minor' })
+    .refine((raw) => raw.trim() !== '', 'Missing price_minor')
+    .pipe(csvInteger('price_minor', 100_000_000)),
+  handle: optionalCsvText(96),
+  status: optionalCsvText(20)
+    .transform((raw) => raw?.toUpperCase())
+    .refine(
+      (value) => value === undefined || productStatusSchema.safeParse(value).success,
+      'status must be DRAFT, ACTIVE or ARCHIVED',
+    )
+    .transform((value) => value as z.infer<typeof productStatusSchema> | undefined),
+  compare_at_minor: optionalCsvInteger('compare_at_minor', 100_000_000),
+  cost_minor: optionalCsvInteger('cost_minor', 100_000_000),
+  weight_grams: optionalCsvInteger('weight_grams', 1_000_000),
+  barcode: optionalCsvText(64),
+  gtin: optionalCsvText(64),
+  mpn: optionalCsvText(64),
+});
+export type ImportRow = z.infer<typeof importRowSchema>;
+
+/** Characters that make Excel/Sheets treat a cell as a formula. */
+const FORMULA_PREFIX = /^[=+\-@\t\r]/;
+
+/**
+ * Neutralises CSV formula injection (OWASP "CSV Injection"). A title such as
+ * `=HYPERLINK(...)` would otherwise execute when an operator opens the export
+ * in a spreadsheet. Prefixing a single quote makes the cell literal text.
+ * Numbers are left alone: a negative number is not text an attacker controls.
+ */
+export function escapeCsvCell(value: string): string {
+  return FORMULA_PREFIX.test(value) ? `'${value}` : value;
+}
+
+/** Reverses `escapeCsvCell`, so an exported file imports back unchanged. */
+export function unescapeCsvCell(value: string): string {
+  return value.startsWith("'") && FORMULA_PREFIX.test(value.slice(1)) ? value.slice(1) : value;
+}

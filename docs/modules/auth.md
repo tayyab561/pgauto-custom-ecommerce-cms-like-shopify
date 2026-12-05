@@ -26,11 +26,11 @@ append-only audit trail.
 | POST     | `/api/v1/auth/admin/logout`                     | admin session                          |                                        |
 | GET      | `/api/v1/auth/admin/me`                         | admin session                          |                                        |
 | POST     | `/api/v1/auth/admin/password`                   | admin session                          | Revokes every session                  |
-| POST     | `/api/v1/auth/admin/totp/setup`                 | admin session                          | Returns secret + `otpauth://` URI      |
+| POST     | `/api/v1/auth/admin/totp/setup`                 | admin session                          | 409 while 2FA is already on            |
 | POST     | `/api/v1/auth/admin/totp/enable`                | admin session                          | Returns 10 recovery codes, shown once  |
-| POST     | `/api/v1/auth/admin/totp/disable`               | admin session                          |                                        |
+| POST     | `/api/v1/auth/admin/totp/disable`               | admin session, rate limit 5 / 15 min   | Needs `currentPassword` + `code`       |
 | GET/POST | `/api/v1/admin-users`                           | `admin_user:read` / `admin_user:write` | Owner only                             |
-| PATCH    | `/api/v1/admin-users/:id/active`                | `admin_user:write`                     | Deactivating kills live sessions       |
+| PATCH    | `/api/v1/admin-users/:id/active`                | `admin_user:write`                     | Not yourself, not the last owner       |
 | GET      | `/api/v1/audit-logs`                            | `audit:read`                           | Filter by `subjectType` + `subjectId`  |
 | PATCH    | `/api/v1/variants/:id/price`                    | `product:write`                        | The M2 slice of catalog writes         |
 | POST     | `/api/v1/auth/customer/{register,login,logout}` | rate limited                           | Separate cookie and namespace          |
@@ -93,6 +93,13 @@ without faking a session.
 | A TOTP challenge is single-use; a recovery code is single-use                | `auth.test.ts`                          |
 | Recovery codes are stored hashed                                             | `auth.test.ts`                          |
 | TOTP matches RFC 6238 published vectors                                      | `packages/shared/src/auth/totp.test.ts` |
+
+Hardening pass 1 added: TOTP codes are single-use, a challenge dies after 5
+wrong codes, 2FA can't be removed with a session alone, sessions have an
+absolute lifetime (admin 3 days, customer 90), "log out everywhere" no longer
+misses long-lived sessions, and `audit_logs` is append-only in the database.
+Each has a test in `src/auth/auth-hardening.test.ts` or
+`src/audit/audit-integrity.test.ts`; see [hardening-1.md](hardening-1.md).
 
 ## Manual verification
 

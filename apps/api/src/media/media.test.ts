@@ -1,7 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import sharp from 'sharp';
 import { MAX_IMAGE_DIMENSION, type Actor } from '@pgautohub/shared';
-import { createAdmin, createHarness, resetTestRedis, type Harness } from '../../test/harness';
+import {
+  createAdmin,
+  createHarness,
+  resetTestRedis,
+  type Harness,
+  RUN_TOKEN,
+} from '../../test/harness';
 import { MediaService } from './media.service';
 import { ProductImagesService } from '../catalog/product-images.service';
 
@@ -119,7 +125,7 @@ describe('deletion', () => {
     const product = await h.prisma.product.create({
       data: {
         title: `Media Host ${seed}`,
-        slug: `media-host-${process.pid}-${seed}`,
+        slug: `media-host-${RUN_TOKEN}-${seed}`,
         status: 'DRAFT',
       },
     });

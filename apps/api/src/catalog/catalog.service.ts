@@ -26,18 +26,23 @@ export class CatalogService {
     const before = await this.prisma.variant.findUnique({ where: { id: variantId } });
     if (!before) throw new NotFoundException('Variant not found');
 
-    const after = await this.prisma.variant.update({
-      where: { id: variantId },
-      data: { priceMinor: input.priceMinor },
-    });
-
-    await this.audit.record({
-      actor,
-      action: 'variant.price_changed',
-      subjectType: 'variant',
-      subjectId: variantId,
-      before: { priceMinor: before.priceMinor, currency: before.currency },
-      after: { priceMinor: after.priceMinor, currency: after.currency },
+    const after = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.variant.update({
+        where: { id: variantId },
+        data: { priceMinor: input.priceMinor },
+      });
+      await this.audit.record(
+        {
+          actor,
+          action: 'variant.price_changed',
+          subjectType: 'variant',
+          subjectId: variantId,
+          before: { priceMinor: before.priceMinor, currency: before.currency },
+          after: { priceMinor: updated.priceMinor, currency: updated.currency },
+        },
+        tx,
+      );
+      return updated;
     });
 
     this.events.emit('variant.price_changed', {
@@ -74,25 +79,6 @@ export class CatalogService {
       if (clash) throw new BadRequestException(`SKU ${input.sku} is already in use`);
     }
 
-    const after = await this.prisma.variant.update({
-      where: { id: variantId },
-      data: {
-        ...(input.sku !== undefined ? { sku: input.sku } : {}),
-        ...(input.barcode !== undefined ? { barcode: input.barcode ?? null } : {}),
-        ...(input.gtin !== undefined ? { gtin: input.gtin ?? null } : {}),
-        ...(input.mpn !== undefined ? { mpn: input.mpn ?? null } : {}),
-        ...(input.priceMinor !== undefined ? { priceMinor: input.priceMinor } : {}),
-        ...(input.compareAtMinor !== undefined
-          ? { compareAtMinor: input.compareAtMinor ?? null }
-          : {}),
-        ...(input.costMinor !== undefined ? { costMinor: input.costMinor ?? null } : {}),
-        ...(input.weightGrams !== undefined ? { weightGrams: input.weightGrams ?? null } : {}),
-        ...(input.lengthMm !== undefined ? { lengthMm: input.lengthMm ?? null } : {}),
-        ...(input.widthMm !== undefined ? { widthMm: input.widthMm ?? null } : {}),
-        ...(input.heightMm !== undefined ? { heightMm: input.heightMm ?? null } : {}),
-      },
-    });
-
     const tracked = [
       'sku',
       'barcode',
@@ -106,16 +92,42 @@ export class CatalogService {
       'widthMm',
       'heightMm',
     ] as const;
-    const changed = tracked.filter((key) => before[key] !== after[key]);
 
-    await this.audit.record({
-      actor,
-      action: 'variant.updated',
-      subjectType: 'variant',
-      subjectId: variantId,
-      before: Object.fromEntries(changed.map((key) => [key, before[key]])),
-      after: Object.fromEntries(changed.map((key) => [key, after[key]])),
+    const { after, changed } = await this.prisma.$transaction(async (tx) => {
+      const after = await tx.variant.update({
+        where: { id: variantId },
+        data: {
+          ...(input.sku !== undefined ? { sku: input.sku } : {}),
+          ...(input.barcode !== undefined ? { barcode: input.barcode ?? null } : {}),
+          ...(input.gtin !== undefined ? { gtin: input.gtin ?? null } : {}),
+          ...(input.mpn !== undefined ? { mpn: input.mpn ?? null } : {}),
+          ...(input.priceMinor !== undefined ? { priceMinor: input.priceMinor } : {}),
+          ...(input.compareAtMinor !== undefined
+            ? { compareAtMinor: input.compareAtMinor ?? null }
+            : {}),
+          ...(input.costMinor !== undefined ? { costMinor: input.costMinor ?? null } : {}),
+          ...(input.weightGrams !== undefined ? { weightGrams: input.weightGrams ?? null } : {}),
+          ...(input.lengthMm !== undefined ? { lengthMm: input.lengthMm ?? null } : {}),
+          ...(input.widthMm !== undefined ? { widthMm: input.widthMm ?? null } : {}),
+          ...(input.heightMm !== undefined ? { heightMm: input.heightMm ?? null } : {}),
+        },
+      });
+
+      const changed = tracked.filter((key) => before[key] !== after[key]);
+      await this.audit.record(
+        {
+          actor,
+          action: 'variant.updated',
+          subjectType: 'variant',
+          subjectId: variantId,
+          before: Object.fromEntries(changed.map((key) => [key, before[key]])),
+          after: Object.fromEntries(changed.map((key) => [key, after[key]])),
+        },
+        tx,
+      );
+      return { after, changed };
     });
+
     this.events.emit('variant.updated', { variantId, sku: after.sku, changed: [...changed] });
 
     if (changed.includes('priceMinor')) {

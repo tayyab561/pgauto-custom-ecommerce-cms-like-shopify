@@ -1,10 +1,11 @@
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
-import cookieParser from 'cookie-parser';
 import request from 'supertest';
+import { randomBytes } from 'node:crypto';
 import type { AdminRole } from '@pgautohub/shared';
 import { hashPassword } from '@pgautohub/shared';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/common/configure-app';
 import { PrismaService } from '../src/common/prisma.service';
 import { RedisService } from '../src/common/redis.service';
 
@@ -21,8 +22,7 @@ export async function createHarness(): Promise<Harness> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
 
   const app = moduleRef.createNestApplication();
-  app.setGlobalPrefix('api/v1');
-  app.use(cookieParser());
+  configureApp(app);
   await app.init();
 
   const prisma = app.get(PrismaService);
@@ -48,16 +48,29 @@ export function http(app: INestApplication) {
  * real data.
  */
 export async function resetTestRedis(redis: RedisService): Promise<void> {
-  for (const pattern of ['session:*', 'sessions:*', 'ratelimit:*', 'totp_challenge:*']) {
+  for (const pattern of [
+    'session:*',
+    'sessions:*',
+    'ratelimit:*',
+    'totp_challenge:*',
+    'totp_used:*',
+  ]) {
     const keys = await redis.client.keys(pattern);
     if (keys.length > 0) await redis.client.del(...keys);
   }
 }
 
+/**
+ * Unique per test process *and* per run. The test database persists between
+ * runs and Windows reuses process ids, so `pid + counter` alone collided with
+ * rows an earlier run left behind.
+ */
+export const RUN_TOKEN = `${process.pid}-${randomBytes(4).toString('hex')}`;
+
 let uniqueCounter = 0;
 export function uniqueEmail(prefix: string): string {
   uniqueCounter += 1;
-  return `${prefix}-${process.pid}-${uniqueCounter}@example.test`;
+  return `${prefix}-${RUN_TOKEN}-${uniqueCounter}@example.test`;
 }
 
 export async function createAdmin(
@@ -89,7 +102,7 @@ export async function loginAdmin(
 }
 
 export async function createSeededVariant(prisma: PrismaService, priceMinor = 19999) {
-  const suffix = `${process.pid}-${(uniqueCounter += 1)}`;
+  const suffix = `${RUN_TOKEN}-${(uniqueCounter += 1)}`;
   const product = await prisma.product.create({
     data: {
       title: `Harness Wheel ${suffix}`,

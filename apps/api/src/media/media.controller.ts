@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -17,10 +18,13 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import {
   listMediaQuerySchema,
   updateMediaSchema,
+  uploadMediaSchema,
   MAX_UPLOAD_BYTES,
   type Actor,
+  type ListMediaQuery,
+  type UploadMediaInput,
 } from '@pgautohub/shared';
-import { ZodBody } from '../common/zod-body.pipe';
+import { ZodBody, ZodQuery } from '../common/zod-body.pipe';
 import { MediaService } from './media.service';
 import { AdminSessionGuard } from '../auth/guards/admin-session.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
@@ -33,8 +37,11 @@ export class MediaController {
 
   @Get()
   @RequirePermission('product:read')
-  list(@CurrentActor() actor: Actor, @Query() query: Record<string, string>) {
-    return this.media.list(actor, listMediaQuerySchema.parse(query));
+  list(
+    @CurrentActor() actor: Actor,
+    @Query(new ZodQuery(listMediaQuerySchema)) query: ListMediaQuery,
+  ) {
+    return this.media.list(actor, query);
   }
 
   @Post()
@@ -45,10 +52,14 @@ export class MediaController {
   upload(
     @CurrentActor() actor: Actor,
     @UploadedFile() file: { originalname: string; buffer: Buffer } | undefined,
-    @Body() body: { alt?: string; folder?: string },
+    @Body(new ZodBody(uploadMediaSchema)) body: UploadMediaInput,
   ) {
-    if (!file) throw new Error('No file uploaded — send multipart/form-data with a "file" field');
-    return this.media.upload(actor, file, { alt: body.alt, folder: body.folder });
+    if (!file) {
+      throw new BadRequestException(
+        'No file uploaded — send multipart/form-data with a "file" field',
+      );
+    }
+    return this.media.upload(actor, file, { alt: body.alt ?? undefined, folder: body.folder });
   }
 
   @Get(':id/original-url')

@@ -7,6 +7,7 @@ import {
   loginAdmin,
   resetTestRedis,
   type Harness,
+  RUN_TOKEN,
 } from '../../test/harness';
 import { DomainEventsService } from '../common/domain-events.service';
 
@@ -26,12 +27,12 @@ let staffCookie: string;
 
 // The test database persists between runs (setup never drops it), so any test
 // asserting an exact handle must use a title no earlier run has taken.
-const RUN = `${Date.now().toString(36)}${process.pid}`;
+const RUN = `${Date.now().toString(36)}${RUN_TOKEN}`;
 
 let productSeq = 0;
 function uniqueSku(): string {
   productSeq += 1;
-  return `TEST-${process.pid}-${productSeq}`;
+  return `TEST-${RUN_TOKEN}-${productSeq}`;
 }
 
 function baseProduct(overrides: Record<string, unknown> = {}) {

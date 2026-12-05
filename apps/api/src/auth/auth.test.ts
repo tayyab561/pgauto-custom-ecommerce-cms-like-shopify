@@ -213,6 +213,15 @@ describe('audience separation', () => {
   });
 });
 
+/**
+ * The code for the *next* 30-second step. verifyTotp accepts ±1 step, and a
+ * code can only be used once, so a login right after enrolment needs a
+ * different code from the one that confirmed enrolment.
+ */
+function nextTotp(secret: string): string {
+  return generateTotp(secret, { timestamp: Math.floor(Date.now() / 1000) + 30 });
+}
+
 describe('TOTP two-factor', () => {
   it('requires a code at login once enabled, and issues recovery codes', async () => {
     const admin = await createAdmin(h.prisma, 'ADMIN');
@@ -247,7 +256,7 @@ describe('TOTP two-factor', () => {
     const challengeToken = login.body.challengeToken as string;
     const completed = await http(h.app)
       .post('/api/v1/auth/admin/login/totp')
-      .send({ challengeToken, code: generateTotp(secret) })
+      .send({ challengeToken, code: nextTotp(secret) })
       .expect(200);
 
     expect(completed.body.status).toBe('authenticated');
@@ -280,13 +289,13 @@ describe('TOTP two-factor', () => {
 
     await http(h.app)
       .post('/api/v1/auth/admin/login/totp')
-      .send({ challengeToken, code: generateTotp(secret) })
+      .send({ challengeToken, code: nextTotp(secret) })
       .expect(200);
 
     // A challenge is single-use.
     await http(h.app)
       .post('/api/v1/auth/admin/login/totp')
-      .send({ challengeToken, code: generateTotp(secret) })
+      .send({ challengeToken, code: nextTotp(secret) })
       .expect(401);
   });
 

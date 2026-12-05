@@ -1,9 +1,15 @@
+import { z } from 'zod';
+
 /**
  * Queue names and job payload contracts (BullMQ).
  *
  * Long-running work never runs in the request cycle (CLAUDE.md). Payloads are
  * ids and primitives only — never whole records — so a job stays valid if the
  * row changes between enqueue and execution.
+ *
+ * Every payload has a zod schema and the worker parses with it before acting
+ * (CLAUDE.md: zod at every boundary, queue payloads included). Redis is a
+ * boundary: anything that can write to it can enqueue a job.
  */
 
 export const QUEUE_NAMES = {
@@ -20,25 +26,39 @@ export const JOB_NAMES = {
   applyImport: 'imports.apply',
 } as const;
 
-export interface GenerateDerivativesJob {
-  mediaAssetId: string;
-}
+const id = z.string().min(1).max(64);
 
-export interface CleanupOrphansJob {
-  /** Assets unused for longer than this are removed. */
-  olderThanHours: number;
-  dryRun: boolean;
-}
+export const generateDerivativesJobSchema = z.object({ mediaAssetId: id }).strict();
+export type GenerateDerivativesJob = z.infer<typeof generateDerivativesJobSchema>;
 
-export interface AnalyzeImportJob {
-  importRunId: string;
-}
+export const cleanupOrphansJobSchema = z
+  .object({
+    /** Assets unused for longer than this are removed. At least a day. */
+    olderThanHours: z
+      .number()
+      .int()
+      .min(24)
+      .max(24 * 365),
+    dryRun: z.boolean(),
+  })
+  .strict();
+export type CleanupOrphansJob = z.infer<typeof cleanupOrphansJobSchema>;
 
-export interface ApplyImportJob {
-  importRunId: string;
-  actorId: string | null;
-  actorEmail: string | null;
-}
+export const analyzeImportJobSchema = z.object({ importRunId: id }).strict();
+export type AnalyzeImportJob = z.infer<typeof analyzeImportJobSchema>;
+
+/**
+ * Carries only *who* asked. The worker reloads that admin and uses their
+ * current role and active flag — a payload never grants authority by itself.
+ */
+export const applyImportJobSchema = z
+  .object({
+    importRunId: id,
+    /** Null when a SYSTEM actor requested the apply. */
+    actorId: id.nullable(),
+  })
+  .strict();
+export type ApplyImportJob = z.infer<typeof applyImportJobSchema>;
 
 export interface JobPayloadMap {
   [JOB_NAMES.generateDerivatives]: GenerateDerivativesJob;
@@ -46,6 +66,39 @@ export interface JobPayloadMap {
   [JOB_NAMES.analyzeImport]: AnalyzeImportJob;
   [JOB_NAMES.applyImport]: ApplyImportJob;
 }
+
+export type JobName = keyof JobPayloadMap;
+
+export const JOB_SCHEMAS: { [K in JobName]: z.ZodType<JobPayloadMap[K]> } = {
+  [JOB_NAMES.generateDerivatives]: generateDerivativesJobSchema,
+  [JOB_NAMES.cleanupOrphans]: cleanupOrphansJobSchema,
+  [JOB_NAMES.analyzeImport]: analyzeImportJobSchema,
+  [JOB_NAMES.applyImport]: applyImportJobSchema,
+};
+
+export class InvalidJobPayloadError extends Error {
+  constructor(jobName: string, issues: string) {
+    super(`Invalid payload for job ${jobName}: ${issues}`);
+    this.name = 'InvalidJobPayloadError';
+  }
+}
+
+/** Validates a job payload. Throws InvalidJobPayloadError, naming fields but not values. */
+export function parseJobPayload<K extends JobName>(jobName: K, data: unknown): JobPayloadMap[K] {
+  const result = JOB_SCHEMAS[jobName].safeParse(data);
+  if (result.success) return result.data;
+  const issues = result.error.issues
+    .map((issue) => `${issue.path.join('.') || '(root)'}: ${issue.message}`)
+    .join('; ');
+  throw new InvalidJobPayloadError(jobName, issues);
+}
+
+export function isJobName(name: string): name is JobName {
+  return Object.prototype.hasOwnProperty.call(JOB_SCHEMAS, name);
+}
+
+/** Default age before an unattached media asset is cleaned up: 30 days. */
+export const DEFAULT_ORPHAN_MEDIA_HOURS = 30 * 24;
 
 /** Responsive widths generated for every image (ADR-free: see docs/modules/media.md). */
 export const DERIVATIVE_WIDTHS = [320, 640, 1024, 1600, 2048] as const;

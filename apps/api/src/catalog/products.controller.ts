@@ -19,9 +19,10 @@ import {
   updateProductSchema,
   type Actor,
   type CreateProductInput,
+  type ListProductsQuery,
   type UpdateProductInput,
 } from '@pgautohub/shared';
-import { ZodBody } from '../common/zod-body.pipe';
+import { ZodBody, ZodQuery } from '../common/zod-body.pipe';
 import { ProductsService } from './products.service';
 import { ProductImagesService } from './product-images.service';
 import { AdminSessionGuard } from '../auth/guards/admin-session.guard';
@@ -38,8 +39,11 @@ export class ProductsController {
 
   @Get()
   @RequirePermission('product:read')
-  list(@CurrentActor() actor: Actor, @Query() query: Record<string, string>) {
-    return this.products.list(actor, listProductsQuerySchema.parse(query));
+  list(
+    @CurrentActor() actor: Actor,
+    @Query(new ZodQuery(listProductsQuerySchema)) query: ListProductsQuery,
+  ) {
+    return this.products.list(actor, query);
   }
 
   @Get(':id')

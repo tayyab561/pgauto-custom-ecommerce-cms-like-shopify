@@ -14,6 +14,7 @@ import {
   adminLoginSchema,
   adminTotpChallengeSchema,
   changePasswordSchema,
+  disableTotpSchema,
   enableTotpSchema,
   type AdminActor,
 } from '@pgautohub/shared';
@@ -123,7 +124,14 @@ export class AdminAuthController {
   @Post('totp/disable')
   @HttpCode(HttpStatus.NO_CONTENT)
   @UseGuards(AdminSessionGuard)
-  async disableTotp(@CurrentActor() actor: AdminActor): Promise<void> {
-    await this.auth.disableTotp(actor, actor.id);
+  @RateLimit({ scope: 'admin-totp-disable', limit: 5, windowSeconds: 900 })
+  async disableTotp(
+    @CurrentActor() actor: AdminActor,
+    @Body(new ZodBody(disableTotpSchema)) body: { currentPassword: string; code: string },
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    await this.auth.disableTotp(actor, body);
+    // Every session was revoked, including this one.
+    clearSessionCookie(res, 'admin');
   }
 }

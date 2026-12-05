@@ -10,10 +10,22 @@ export interface SessionRecord {
   createdAt: string;
 }
 
-/** Admin sessions are short: an unattended admin laptop is the bigger risk. */
+/**
+ * Idle timeout: each request slides the expiry forward by this much. Admin
+ * sessions are short: an unattended admin laptop is the bigger risk.
+ */
 const TTL_SECONDS: Record<SessionAudience, number> = {
   admin: 12 * 60 * 60,
   customer: 30 * 24 * 60 * 60,
+};
+
+/**
+ * Absolute lifetime, however active the session is. Without it a session in
+ * daily use never expires, so a token stolen once stays good indefinitely.
+ */
+export const MAX_LIFETIME_SECONDS: Record<SessionAudience, number> = {
+  admin: 3 * 24 * 60 * 60,
+  customer: 90 * 24 * 60 * 60,
 };
 
 export const SESSION_COOKIE: Record<SessionAudience, string> = {
@@ -58,7 +70,10 @@ export class SessionService {
     return token;
   }
 
-  /** Reads a session and slides its expiry forward. */
+  /**
+   * Reads a session and slides its expiry forward, never past the absolute
+   * lifetime.
+   */
   async read(audience: SessionAudience, token: string): Promise<SessionRecord | null> {
     const key = this.key(audience, token);
     const raw = await this.redis.client.get(key);
@@ -69,7 +84,23 @@ export class SessionService {
     // token must never satisfy an admin guard even if namespacing regressed.
     if (record.audience !== audience) return null;
 
-    await this.redis.client.expire(key, TTL_SECONDS[audience]);
+    const ageSeconds = Math.floor((Date.now() - Date.parse(record.createdAt)) / 1000);
+    const remaining = MAX_LIFETIME_SECONDS[audience] - ageSeconds;
+    if (!Number.isFinite(remaining) || remaining <= 0) {
+      await this.destroy(audience, token);
+      return null;
+    }
+
+    const ttl = Math.min(TTL_SECONDS[audience], remaining);
+    await this.redis.client.expire(key, ttl);
+    // The per-user index must outlive every session it lists, or "log out
+    // everywhere" (password change, 2FA reset) silently misses the sessions
+    // that have been kept alive by use. Every session listed expires within
+    // TTL_SECONDS of now, so pushing the index to that is always enough.
+    await this.redis.client.expire(
+      this.userIndexKey(audience, record.userId),
+      TTL_SECONDS[audience],
+    );
     return record;
   }
 

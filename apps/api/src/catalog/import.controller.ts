@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Controller,
   Get,
   Header,
@@ -50,7 +51,11 @@ export class ImportController {
     @CurrentActor() actor: Actor,
     @UploadedFile() file: { originalname: string; buffer: Buffer } | undefined,
   ) {
-    if (!file) throw new Error('No file uploaded — send multipart/form-data with a "file" field');
+    if (!file) {
+      throw new BadRequestException(
+        'No file uploaded — send multipart/form-data with a "file" field',
+      );
+    }
     return this.imports.startImport(actor, file);
   }
 

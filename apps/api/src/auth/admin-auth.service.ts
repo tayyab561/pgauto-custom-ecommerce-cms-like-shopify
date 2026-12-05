@@ -1,4 +1,4 @@
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { AdminUser } from '@pgautohub/db';
 import {
@@ -36,6 +36,10 @@ export interface PublicAdminUser {
 
 const CHALLENGE_TTL_SECONDS = 5 * 60;
 const RECOVERY_CODE_COUNT = 10;
+/** Wrong codes allowed against one challenge before it is burned. */
+const MAX_CHALLENGE_ATTEMPTS = 5;
+/** Longer than the ±1-step window verifyTotp accepts (90 s), so a code is single-use. */
+const TOTP_REPLAY_TTL_SECONDS = 120;
 
 export function toPublicAdminUser(user: AdminUser): PublicAdminUser {
   return {
@@ -114,15 +118,23 @@ export class AdminAuthService {
     }
 
     const accepted =
-      verifyTotp(user.totpSecret, code) || (await this.consumeRecoveryCode(user.id, code));
+      (await this.acceptTotp(user.id, user.totpSecret, code)) ||
+      (await this.consumeRecoveryCode(user.id, code));
 
     if (!accepted) {
       this.events.emit('admin.login_failed', { email: user.email, reason: 'totp', ip: ctx.ip });
+      // The IP rate limit alone lets a botnet spread guesses for one challenge
+      // across addresses; the challenge itself also has a budget.
+      const attempts = await this.redis.incrementWindow(`${key}:attempts`, CHALLENGE_TTL_SECONDS);
+      if (attempts >= MAX_CHALLENGE_ATTEMPTS) {
+        await this.redis.client.del(key, `${key}:attempts`);
+        throw new UnauthorizedException('Too many invalid codes — sign in again');
+      }
       throw new UnauthorizedException('Invalid authenticator code');
     }
 
     // One challenge, one use.
-    await this.redis.client.del(key);
+    await this.redis.client.del(key, `${key}:attempts`);
     return this.completeLogin(user, ctx);
   }
 
@@ -184,6 +196,13 @@ export class AdminAuthService {
 
   /** Step 1 of enrolment: hand back a secret, not yet active. */
   async beginTotpEnrolment(actor: AdminActor): Promise<{ secret: string; uri: string }> {
+    const current = await this.prisma.adminUser.findUniqueOrThrow({ where: { id: actor.id } });
+    // Re-enrolling would overwrite the secret and clear totp_enabled_at — i.e.
+    // switch 2FA off — with nothing but a session. Turning it off must go
+    // through disableTotp, which demands proof.
+    if (current.totpEnabledAt) {
+      throw new ConflictException('Two-factor is already enabled. Disable it first.');
+    }
     const secret = generateTotpSecret();
     await this.prisma.adminUser.update({
       where: { id: actor.id },
@@ -202,7 +221,10 @@ export class AdminAuthService {
   ): Promise<{ recoveryCodes: string[] }> {
     const user = await this.prisma.adminUser.findUniqueOrThrow({ where: { id: actor.id } });
     if (!user.totpSecret) throw new UnauthorizedException('Start enrolment first');
-    if (!verifyTotp(user.totpSecret, code)) {
+    if (user.totpEnabledAt) {
+      throw new ConflictException('Two-factor is already enabled.');
+    }
+    if (!(await this.acceptTotp(user.id, user.totpSecret, code))) {
       throw new UnauthorizedException('Invalid authenticator code');
     }
 
@@ -236,7 +258,28 @@ export class AdminAuthService {
     return { recoveryCodes: codes };
   }
 
-  async disableTotp(actor: AdminActor, targetUserId: string): Promise<void> {
+  /**
+   * Turns 2FA off for the signed-in admin. Requires the current password *and*
+   * a current code (or recovery code): a stolen session cookie alone must not
+   * be enough to strip the second factor from an account.
+   */
+  async disableTotp(
+    actor: AdminActor,
+    proof: { currentPassword: string; code: string },
+  ): Promise<void> {
+    const targetUserId = actor.id;
+    const user = await this.prisma.adminUser.findUniqueOrThrow({ where: { id: targetUserId } });
+    if (!user.totpEnabledAt || !user.totpSecret) {
+      throw new ConflictException('Two-factor is not enabled.');
+    }
+    if (!(await verifyPassword(user.passwordHash, proof.currentPassword))) {
+      throw new UnauthorizedException('Current password is incorrect');
+    }
+    const codeOk =
+      (await this.acceptTotp(user.id, user.totpSecret, proof.code)) ||
+      (await this.consumeRecoveryCode(user.id, proof.code));
+    if (!codeOk) throw new UnauthorizedException('Invalid authenticator code');
+
     await this.prisma.$transaction(async (tx) => {
       await tx.adminUser.update({
         where: { id: targetUserId },
@@ -253,6 +296,23 @@ export class AdminAuthService {
       subjectId: targetUserId,
     });
     this.events.emit('admin.totp_disabled', { adminUserId: targetUserId });
+  }
+
+  /**
+   * A valid TOTP code, accepted at most once. Without the replay check a code
+   * observed over a shoulder or in a phishing proxy stays usable for its whole
+   * 90-second window.
+   */
+  private async acceptTotp(adminUserId: string, secret: string, code: string): Promise<boolean> {
+    if (!verifyTotp(secret, code)) return false;
+    const claimed = await this.redis.client.set(
+      `totp_used:${adminUserId}:${code.trim()}`,
+      '1',
+      'EX',
+      TOTP_REPLAY_TTL_SECONDS,
+      'NX',
+    );
+    return claimed === 'OK';
   }
 
   private async consumeRecoveryCode(adminUserId: string, code: string): Promise<boolean> {

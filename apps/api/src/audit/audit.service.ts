@@ -1,6 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@pgautohub/db';
 import type { Actor } from '@pgautohub/shared';
 import { PrismaService } from '../common/prisma.service';
+import { AuthzService } from '../common/authz.service';
 
 export interface AuditEntry {
   actor: Actor;
@@ -35,15 +37,23 @@ export function changedFields(
 
 @Injectable()
 export class AuditService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly authz: AuthzService,
+  ) {}
 
-  async record(entry: AuditEntry): Promise<void> {
+  /**
+   * Writes one audit row. Pass the write's transaction client as `tx` so the
+   * entry commits or rolls back with the change it describes — a change must
+   * never land without its audit row (docs/modules/hardening-1.md).
+   */
+  async record(entry: AuditEntry, tx?: Prisma.TransactionClient): Promise<void> {
     const { actor } = entry;
     const diff = changedFields(entry.before, entry.after);
     const hasBefore = Object.keys(diff.before).length > 0;
     const hasAfter = Object.keys(diff.after).length > 0;
 
-    await this.prisma.auditLog.create({
+    await (tx ?? this.prisma).auditLog.create({
       data: {
         actorType: actor.type,
         actorId: actor.type === 'SYSTEM' ? null : actor.id,
@@ -60,7 +70,9 @@ export class AuditService {
     });
   }
 
-  async listForSubject(subjectType: string, subjectId: string, take = 50) {
+  /** Reads are authorized here too: the trail itself is sensitive. */
+  async listForSubject(actor: Actor, subjectType: string, subjectId: string, take = 50) {
+    this.authz.require(actor, 'audit:read');
     return this.prisma.auditLog.findMany({
       where: { subjectType, subjectId },
       orderBy: { createdAt: 'desc' },
@@ -68,7 +80,8 @@ export class AuditService {
     });
   }
 
-  async list(take = 100) {
+  async list(actor: Actor, take = 100) {
+    this.authz.require(actor, 'audit:read');
     return this.prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take });
   }
 }

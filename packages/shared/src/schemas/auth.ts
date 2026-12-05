@@ -33,6 +33,13 @@ export const enableTotpSchema = z.object({
   code: totpCodeSchema,
 });
 
+/** Step-up proof: a session alone cannot switch the second factor off. */
+export const disableTotpSchema = z.object({
+  currentPassword: z.string().min(1).max(200),
+  code: z.string().trim().min(1).max(64),
+});
+export type DisableTotpInput = z.infer<typeof disableTotpSchema>;
+
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1).max(200),
   newPassword: passwordSchema,
@@ -46,6 +53,10 @@ export const createAdminUserSchema = z.object({
   role: z.enum(['OWNER', 'ADMIN', 'STAFF', 'FULFILLMENT']),
 });
 export type CreateAdminUserInput = z.infer<typeof createAdminUserSchema>;
+
+/** A real boolean: `Boolean("false")` is true, which once made this route unsafe. */
+export const setAdminActiveSchema = z.object({ isActive: z.boolean() }).strict();
+export type SetAdminActiveInput = z.infer<typeof setAdminActiveSchema>;
 
 export const customerRegisterSchema = z.object({
   email: emailSchema,
@@ -65,3 +76,9 @@ export const updateVariantPriceSchema = z.object({
   priceMinor: z.number().int().nonnegative().max(100_000_000),
 });
 export type UpdateVariantPriceInput = z.infer<typeof updateVariantPriceSchema>;
+
+export const auditLogQuerySchema = z.object({
+  subjectType: z.string().trim().min(1).max(64).optional(),
+  subjectId: z.string().trim().min(1).max(64).optional(),
+});
+export type AuditLogQuery = z.infer<typeof auditLogQuerySchema>;

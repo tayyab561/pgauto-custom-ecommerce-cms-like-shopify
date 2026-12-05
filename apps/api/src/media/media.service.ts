@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import {
@@ -9,6 +9,7 @@ import {
   MAX_IMAGE_DIMENSION,
   QUEUE_NAMES,
   sniffImageMimeType,
+  systemActor,
   validateUploadBytes,
 } from '@pgautohub/shared';
 import { PrismaService } from '../common/prisma.service';
@@ -28,6 +29,8 @@ const EXTENSION_BY_MIME: Record<string, string> = {
 
 @Injectable()
 export class MediaService {
+  private readonly logger = new Logger(MediaService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly authz: AuthzService,
@@ -79,32 +82,39 @@ export class MediaService {
     const storageKey = `originals/${checksum.slice(0, 2)}/${checksum}.${extension}`;
     await this.storage.put(storageKey, file.buffer, mimeType);
 
-    const asset = await this.prisma.mediaAsset.create({
-      data: {
-        storageKey,
-        filename: file.originalname.slice(0, 255),
-        mimeType,
-        bytes: file.buffer.length,
-        width: metadata.width ?? null,
-        height: metadata.height ?? null,
-        checksum,
-        alt: options.alt ?? null,
-        folder: options.folder ?? '/',
-        status: 'PENDING',
-      },
-      include: { derivatives: true },
+    const asset = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.mediaAsset.create({
+        data: {
+          storageKey,
+          filename: file.originalname.slice(0, 255),
+          mimeType,
+          bytes: file.buffer.length,
+          width: metadata.width ?? null,
+          height: metadata.height ?? null,
+          checksum,
+          alt: options.alt ?? null,
+          folder: options.folder ?? '/',
+          status: 'PENDING',
+        },
+        include: { derivatives: true },
+      });
+      await this.audit.record(
+        {
+          actor,
+          action: 'media.uploaded',
+          subjectType: 'media_asset',
+          subjectId: created.id,
+          after: { filename: created.filename, bytes: created.bytes, mimeType: created.mimeType },
+        },
+        tx,
+      );
+      return created;
     });
 
+    // Queued after commit, so the worker can never look for a row that a
+    // rolled-back transaction never wrote.
     await this.queue.enqueue(QUEUE_NAMES.media, JOB_NAMES.generateDerivatives, {
       mediaAssetId: asset.id,
-    });
-
-    await this.audit.record({
-      actor,
-      action: 'media.uploaded',
-      subjectType: 'media_asset',
-      subjectId: asset.id,
-      after: { filename: asset.filename, bytes: asset.bytes, mimeType: asset.mimeType },
     });
     this.events.emit('media.uploaded', {
       mediaAssetId: asset.id,
@@ -135,7 +145,11 @@ export class MediaService {
         if (asset.width && width > asset.width) continue;
 
         for (const format of DERIVATIVE_FORMATS) {
-          const pipeline = sharp(original).resize({ width, withoutEnlargement: true });
+          const pipeline = sharp(original, {
+            // Re-checked at decode time, not just at upload: the original in
+            // storage is the input here, whatever wrote it.
+            limitInputPixels: MAX_IMAGE_DIMENSION * MAX_IMAGE_DIMENSION,
+          }).resize({ width, withoutEnlargement: true });
           const buffer =
             format === 'webp'
               ? await pipeline.webp({ quality: 82 }).toBuffer()
@@ -221,23 +235,29 @@ export class MediaService {
     const before = await this.prisma.mediaAsset.findUnique({ where: { id } });
     if (!before) throw new NotFoundException('Media asset not found');
 
-    const after = await this.prisma.mediaAsset.update({
-      where: { id },
-      data: {
-        ...(input.alt !== undefined ? { alt: input.alt } : {}),
-        ...(input.folder !== undefined ? { folder: input.folder } : {}),
-      },
-      include: { derivatives: true },
+    const after = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.mediaAsset.update({
+        where: { id },
+        data: {
+          ...(input.alt !== undefined ? { alt: input.alt } : {}),
+          ...(input.folder !== undefined ? { folder: input.folder } : {}),
+        },
+        include: { derivatives: true },
+      });
+      await this.audit.record(
+        {
+          actor,
+          action: 'media.updated',
+          subjectType: 'media_asset',
+          subjectId: id,
+          before: { alt: before.alt, folder: before.folder },
+          after: { alt: updated.alt, folder: updated.folder },
+        },
+        tx,
+      );
+      return updated;
     });
-
-    await this.audit.record({
-      actor,
-      action: 'media.updated',
-      subjectType: 'media_asset',
-      subjectId: id,
-      before: { alt: before.alt, folder: before.folder },
-      after: { alt: after.alt, folder: after.folder },
-    });
+    this.events.emit('media.updated', { mediaAssetId: id });
 
     return this.present(after);
   }
@@ -256,24 +276,17 @@ export class MediaService {
       );
     }
 
-    for (const derivative of asset.derivatives) await this.storage.delete(derivative.storageKey);
-    await this.storage.delete(asset.storageKey);
-    await this.prisma.mediaAsset.delete({ where: { id } });
-
-    await this.audit.record({
-      actor,
-      action: 'media.deleted',
-      subjectType: 'media_asset',
-      subjectId: id,
-      before: { filename: asset.filename, storageKey: asset.storageKey },
-    });
-    this.events.emit('media.deleted', { mediaAssetId: id });
+    const deleted = await this.deleteIfUnused(actor, asset);
+    if (!deleted) {
+      throw new BadRequestException('Still used by a product. Detach it before deleting.');
+    }
   }
 
   /**
    * Deletes assets that no product references and that are older than the
-   * cutoff. The age check spares an image uploaded seconds ago that the
-   * operator has not attached to anything yet.
+   * cutoff. The age check spares an image uploaded recently that the operator
+   * has not attached to anything yet. Runs daily from the worker as SYSTEM,
+   * and every deletion is audited like a manual one.
    */
   async cleanupOrphans(olderThanHours: number, dryRun: boolean) {
     const cutoff = new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
@@ -284,13 +297,58 @@ export class MediaService {
 
     if (dryRun) return { deleted: 0, candidates: orphans.map((a) => a.id) };
 
+    const actor = systemActor('media-orphan-cleanup');
+    const deleted: string[] = [];
     for (const asset of orphans) {
-      for (const derivative of asset.derivatives) await this.storage.delete(derivative.storageKey);
-      await this.storage.delete(asset.storageKey);
-      await this.prisma.mediaAsset.delete({ where: { id: asset.id } });
-      this.events.emit('media.deleted', { mediaAssetId: asset.id });
+      // An asset attached since the scan is skipped, not deleted.
+      if (await this.deleteIfUnused(actor, asset)) deleted.push(asset.id);
     }
-    return { deleted: orphans.length, candidates: orphans.map((a) => a.id) };
+    return { deleted: deleted.length, candidates: orphans.map((a) => a.id) };
+  }
+
+  /**
+   * The row goes first, conditionally and with its audit entry in one
+   * transaction; the bytes go after. The other order could delete files out
+   * from under an asset that a concurrent attach had just put on a product.
+   */
+  private async deleteIfUnused(
+    actor: Actor,
+    asset: {
+      id: string;
+      filename: string;
+      storageKey: string;
+      derivatives: Array<{ storageKey: string }>;
+    },
+  ): Promise<boolean> {
+    const removed = await this.prisma.$transaction(async (tx) => {
+      const result = await tx.mediaAsset.deleteMany({
+        where: { id: asset.id, usages: { none: {} } },
+      });
+      if (result.count === 0) return false;
+      await this.audit.record(
+        {
+          actor,
+          action: 'media.deleted',
+          subjectType: 'media_asset',
+          subjectId: asset.id,
+          before: { filename: asset.filename, storageKey: asset.storageKey },
+        },
+        tx,
+      );
+      return true;
+    });
+    if (!removed) return false;
+
+    for (const key of [...asset.derivatives.map((d) => d.storageKey), asset.storageKey]) {
+      try {
+        await this.storage.delete(key);
+      } catch (err) {
+        // The row is gone; a leftover object costs storage, nothing else.
+        this.logger.warn(`Could not delete ${key} for media ${asset.id}: ${String(err)}`);
+      }
+    }
+    this.events.emit('media.deleted', { mediaAssetId: asset.id });
+    return true;
   }
 
   /** Admin-only, time-limited link to the untouched original. */

@@ -39,23 +39,28 @@ export class ProductImagesService {
       select: { position: true },
     });
 
-    const image = await this.prisma.productImage.upsert({
-      where: { productId_mediaAssetId: { productId, mediaAssetId } },
-      create: {
-        productId,
-        mediaAssetId,
-        variantId: variantId ?? null,
-        position: (last?.position ?? -1) + 1,
-      },
-      update: { variantId: variantId ?? null },
-    });
-
-    await this.audit.record({
-      actor,
-      action: 'product.image_attached',
-      subjectType: 'product',
-      subjectId: productId,
-      after: { mediaAssetId, variantId: variantId ?? null },
+    const image = await this.prisma.$transaction(async (tx) => {
+      const upserted = await tx.productImage.upsert({
+        where: { productId_mediaAssetId: { productId, mediaAssetId } },
+        create: {
+          productId,
+          mediaAssetId,
+          variantId: variantId ?? null,
+          position: (last?.position ?? -1) + 1,
+        },
+        update: { variantId: variantId ?? null },
+      });
+      await this.audit.record(
+        {
+          actor,
+          action: 'product.image_attached',
+          subjectType: 'product',
+          subjectId: productId,
+          after: { mediaAssetId, variantId: variantId ?? null },
+        },
+        tx,
+      );
+      return upserted;
     });
     this.events.emit('product.updated', {
       productId,
@@ -71,17 +76,27 @@ export class ProductImagesService {
 
     const existing = await this.prisma.productImage.findUnique({
       where: { productId_mediaAssetId: { productId, mediaAssetId } },
+      include: { product: { select: { slug: true } } },
     });
     if (!existing) throw new NotFoundException('Image is not attached to this product');
 
-    await this.prisma.productImage.delete({ where: { id: existing.id } });
-
-    await this.audit.record({
-      actor,
-      action: 'product.image_detached',
-      subjectType: 'product',
-      subjectId: productId,
-      before: { mediaAssetId },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.productImage.delete({ where: { id: existing.id } });
+      await this.audit.record(
+        {
+          actor,
+          action: 'product.image_detached',
+          subjectType: 'product',
+          subjectId: productId,
+          before: { mediaAssetId },
+        },
+        tx,
+      );
+    });
+    this.events.emit('product.updated', {
+      productId,
+      handle: existing.product.slug,
+      changed: ['images'],
     });
   }
 
@@ -107,23 +122,35 @@ export class ProductImagesService {
       ...current.map((i) => i.mediaAssetId).filter((id) => !mediaAssetIds.includes(id)),
     ];
 
-    await this.prisma.$transaction(
-      ordered.map((mediaAssetId, position) =>
-        this.prisma.productImage.update({
+    const previousOrder = [...current]
+      .sort((a, b) => a.position - b.position)
+      .map((i) => i.mediaAssetId);
+
+    await this.prisma.$transaction(async (tx) => {
+      for (const [position, mediaAssetId] of ordered.entries()) {
+        await tx.productImage.update({
           where: { productId_mediaAssetId: { productId, mediaAssetId } },
           data: { position },
-        }),
-      ),
-    );
-
-    await this.audit.record({
-      actor,
-      action: 'product.images_reordered',
-      subjectType: 'product',
-      subjectId: productId,
-      before: { order: current.sort((a, b) => a.position - b.position).map((i) => i.mediaAssetId) },
-      after: { order: ordered },
+        });
+      }
+      await this.audit.record(
+        {
+          actor,
+          action: 'product.images_reordered',
+          subjectType: 'product',
+          subjectId: productId,
+          before: { order: previousOrder },
+          after: { order: ordered },
+        },
+        tx,
+      );
     });
+
+    const product = await this.prisma.product.findUniqueOrThrow({
+      where: { id: productId },
+      select: { slug: true },
+    });
+    this.events.emit('product.updated', { productId, handle: product.slug, changed: ['images'] });
 
     return this.prisma.productImage.findMany({
       where: { productId },

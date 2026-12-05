@@ -1,7 +1,22 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { Queue } from 'bullmq';
 import IORedis from 'ioredis';
-import { QUEUE_NAMES, type JobPayloadMap, type QueueName } from '@pgautohub/shared';
+import {
+  QUEUE_NAMES,
+  parseJobPayload,
+  type JobName,
+  type JobPayloadMap,
+  type QueueName,
+} from '@pgautohub/shared';
+
+const JOB_OPTIONS = {
+  attempts: 3,
+  // Transient failures (a restarting MinIO, a locked row) resolve on retry;
+  // exponential backoff avoids hammering whatever is already struggling.
+  backoff: { type: 'exponential' as const, delay: 2000 },
+  removeOnComplete: { count: 200 },
+  removeOnFail: { count: 500 },
+};
 
 /**
  * BullMQ producers. Consumers live in the worker process (`src/worker.ts`),
@@ -30,21 +45,37 @@ export class QueueService implements OnModuleDestroy {
     return queue;
   }
 
-  async enqueue<K extends keyof JobPayloadMap>(
+  async enqueue<K extends JobName>(
     queueName: QueueName,
     jobName: K,
     payload: JobPayloadMap[K],
+    overrides: { attempts?: number } = {},
   ): Promise<string | undefined> {
-    const job = await this.queue(queueName).add(jobName as string, payload, {
-      attempts: 3,
-      // Transient failures (a restarting MinIO, a locked row) resolve on retry;
-      // exponential backoff avoids hammering whatever is already struggling.
-      backoff: { type: 'exponential', delay: 2000 },
-      removeOnComplete: { count: 200 },
-      removeOnFail: { count: 500 },
-    });
+    // Validated on the way in as well as on the way out, so a bad payload
+    // fails at the caller with a stack trace instead of later in the worker.
+    const data = parseJobPayload(jobName, payload);
+    const job = await this.queue(queueName).add(jobName, data, { ...JOB_OPTIONS, ...overrides });
     this.logger.debug(`Enqueued ${String(jobName)} (${job.id}) on ${queueName}`);
     return job.id;
+  }
+
+  /**
+   * Creates or replaces a repeating job. Keyed by `schedulerId`, so calling it
+   * on every worker start keeps exactly one schedule.
+   */
+  async schedule<K extends JobName>(
+    queueName: QueueName,
+    schedulerId: string,
+    repeat: { pattern: string },
+    jobName: K,
+    payload: JobPayloadMap[K],
+  ): Promise<void> {
+    const data = parseJobPayload(jobName, payload);
+    await this.queue(queueName).upsertJobScheduler(schedulerId, repeat, {
+      name: jobName,
+      data,
+      opts: JOB_OPTIONS,
+    });
   }
 
   async counts(queueName: QueueName) {
