@@ -23,6 +23,12 @@ export interface AvailabilityInput {
   /** Null when the variant has no inventory item: treated as tracked with no stock. */
   tracked: boolean | null;
   levels: AvailabilityLevelInput[];
+  /**
+   * The smallest quantity that can be bought (wheels: 4). Fewer sellable
+   * units than this is OUT_OF_STOCK: three wheels left is not a set, and the
+   * feed must not advertise what the cart would refuse. Defaults to 1.
+   */
+  minQuantity?: number;
 }
 
 export interface DerivedAvailability {
@@ -47,7 +53,10 @@ export function deriveAvailability(input: AvailabilityInput): DerivedAvailabilit
   let status: AvailabilityStatus;
   if (input.productStatus !== 'ACTIVE') status = 'UNAVAILABLE';
   else if (input.tracked === false) status = 'IN_STOCK';
-  else status = availableQuantity > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK';
+  else {
+    const minimum = Math.max(1, input.minQuantity ?? 1);
+    status = availableQuantity >= minimum ? 'IN_STOCK' : 'OUT_OF_STOCK';
+  }
 
   return { status, availableQuantity, locations };
 }

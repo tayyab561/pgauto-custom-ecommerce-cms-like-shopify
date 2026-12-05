@@ -55,6 +55,10 @@ const CARE_PRODUCTS = [
 
 async function reset(): Promise<void> {
   // Reverse dependency order; M1 has no orders/carts seeded but clear anyway.
+  // Reservations and checkouts first: checkouts reference orders and carts.
+  await prisma.inventoryReservation.deleteMany();
+  await prisma.checkout.deleteMany();
+  await prisma.shippingRate.deleteMany();
   await prisma.refund.deleteMany();
   await prisma.shipmentLine.deleteMany();
   await prisma.shipment.deleteMany();
@@ -216,6 +220,8 @@ async function main(): Promise<void> {
         publishedAt: new Date('2026-08-01T00:00:00Z'),
         brandId: brandRows.get(brand.slug)!.id,
         description: `${title} alloy wheel. Sold in sets of 4.`,
+        minOrderQuantity: 4,
+        orderQuantityStep: 4,
         metaTitle: `${title} | PG AutoHub`,
         categories: {
           create: [{ categoryId: wheels.id }, { categoryId: i % 3 === 0 ? forged.id : alloy.id }],
@@ -405,6 +411,20 @@ async function main(): Promise<void> {
     },
   });
 
+  // --- Shipping rates (M5): rule-based, dropship. ---
+  await prisma.shippingRate.createMany({
+    data: [
+      {
+        name: 'Standard shipping',
+        kind: 'FLAT',
+        amountMinor: 999,
+        freeOverMinor: 9900,
+        position: 0,
+      },
+      { name: 'Expedited shipping', kind: 'FLAT', amountMinor: 2999, position: 1 },
+    ],
+  });
+
   const counts = {
     products: await prisma.product.count(),
     variants: await prisma.variant.count(),
@@ -415,6 +435,7 @@ async function main(): Promise<void> {
     mappingProfiles: await prisma.supplierMappingProfile.count(),
     categories: await prisma.category.count(),
     collections: await prisma.collection.count(),
+    shippingRates: await prisma.shippingRate.count(),
   };
   console.log('Seed complete:', JSON.stringify(counts, null, 2));
 }

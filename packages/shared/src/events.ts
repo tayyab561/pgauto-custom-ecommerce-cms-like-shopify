@@ -62,6 +62,37 @@ export interface DomainEventMap {
   'sync.halted': { syncRunId: string; supplierId: string; anomalies: string[] };
   'sync.applied': { syncRunId: string; supplierId: string; changedCount: number };
   'sync.rolled_back': { syncRunId: string; supplierId: string; reversedCount: number };
+  // M5 — cart and checkout. Reservations change `reserved`, which feeds
+  // availability, so the refresh listener binds to both inventory events.
+  'inventory.reserved': { checkoutId: string; variantIds: string[]; units: number };
+  'inventory.released': {
+    variantIds: string[];
+    units: number;
+    reason: 'cart_changed' | 'expired' | 'rereserved' | 'order_cancelled';
+    checkoutIds: string[];
+  };
+  'cart.created': { cartId: string; customerId: string | null };
+  'cart.line_changed': {
+    cartId: string;
+    variantId: string;
+    fromQuantity: number;
+    toQuantity: number;
+  };
+  'cart.merged': { fromCartId: string; intoCartId: string; customerId: string };
+  'checkout.started': { checkoutId: string; cartId: string };
+  'checkout.updated': { checkoutId: string; changed: string[] };
+  'order.created': {
+    orderId: string;
+    orderNumber: number;
+    checkoutId: string;
+    customerId: string | null;
+    totalMinor: number;
+    currency: string;
+  };
+  'order.cancelled': { orderId: string; orderNumber: number; reason: 'payment_timeout' };
+  'shipping_rate.created': { shippingRateId: string; name: string };
+  'shipping_rate.updated': { shippingRateId: string; name: string };
+  'shipping_rate.deleted': { shippingRateId: string; name: string };
 }
 
 export type DomainEventName = keyof DomainEventMap;

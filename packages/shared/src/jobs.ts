@@ -30,6 +30,7 @@ export const JOB_NAMES = {
   analyzeSupplierSync: 'supplier-sync.analyze',
   applySupplierSync: 'supplier-sync.apply',
   rollbackSupplierSync: 'supplier-sync.rollback',
+  releaseExpiredReservations: 'inventory.release-expired-reservations',
 } as const;
 
 const id = z.string().min(1).max(64);
@@ -93,6 +94,14 @@ export const rollbackSupplierSyncJobSchema = z
   .strict();
 export type RollbackSupplierSyncJob = z.infer<typeof rollbackSupplierSyncJobSchema>;
 
+/**
+ * Releases checkout and unpaid-order reservations past their expiry (M5).
+ * Runs every minute. Takes nothing: the database says what has expired, so a
+ * forged job can at worst release what was due for release anyway.
+ */
+export const releaseExpiredReservationsJobSchema = z.object({}).strict();
+export type ReleaseExpiredReservationsJob = z.infer<typeof releaseExpiredReservationsJobSchema>;
+
 export interface JobPayloadMap {
   [JOB_NAMES.generateDerivatives]: GenerateDerivativesJob;
   [JOB_NAMES.cleanupOrphans]: CleanupOrphansJob;
@@ -102,6 +111,7 @@ export interface JobPayloadMap {
   [JOB_NAMES.analyzeSupplierSync]: AnalyzeSupplierSyncJob;
   [JOB_NAMES.applySupplierSync]: ApplySupplierSyncJob;
   [JOB_NAMES.rollbackSupplierSync]: RollbackSupplierSyncJob;
+  [JOB_NAMES.releaseExpiredReservations]: ReleaseExpiredReservationsJob;
 }
 
 export type JobName = keyof JobPayloadMap;
@@ -115,6 +125,7 @@ export const JOB_SCHEMAS: { [K in JobName]: z.ZodType<JobPayloadMap[K]> } = {
   [JOB_NAMES.analyzeSupplierSync]: analyzeSupplierSyncJobSchema,
   [JOB_NAMES.applySupplierSync]: applySupplierSyncJobSchema,
   [JOB_NAMES.rollbackSupplierSync]: rollbackSupplierSyncJobSchema,
+  [JOB_NAMES.releaseExpiredReservations]: releaseExpiredReservationsJobSchema,
 };
 
 export class InvalidJobPayloadError extends Error {

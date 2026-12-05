@@ -60,6 +60,32 @@ describe('deriveAvailability', () => {
   });
 });
 
+describe('deriveAvailability with a minimum quantity (M5: wheels sell in sets of 4)', () => {
+  it('is out of stock when fewer units than one set remain', () => {
+    const three = deriveAvailability({
+      productStatus: 'ACTIVE',
+      tracked: true,
+      levels: [level('FL', 2), level('TX', 1)],
+      minQuantity: 4,
+    });
+    expect(three).toMatchObject({ status: 'OUT_OF_STOCK', availableQuantity: 3 });
+    const four = deriveAvailability({
+      productStatus: 'ACTIVE',
+      tracked: true,
+      levels: [level('FL', 2), level('TX', 2)],
+      minQuantity: 4,
+    });
+    expect(four.status).toBe('IN_STOCK');
+  });
+
+  it('does not apply to untracked variants', () => {
+    expect(
+      deriveAvailability({ productStatus: 'ACTIVE', tracked: false, levels: [], minQuantity: 4 })
+        .status,
+    ).toBe('IN_STOCK');
+  });
+});
+
 describe('page and feed renderings', () => {
   it('agree for every status: an offer exists exactly when a feed item does', () => {
     for (const status of AVAILABILITY_STATUSES) {

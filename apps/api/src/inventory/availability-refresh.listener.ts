@@ -34,6 +34,9 @@ export class AvailabilityRefreshListener implements OnModuleInit, OnModuleDestro
     const product = (id: string) => this.add(this.productIds, id);
     this.unsubscribe.push(
       this.events.on('inventory.changed', (e) => variant(e.payload.variantId)),
+      // M5: a reservation changes `reserved`, so what can be sold changes too.
+      this.events.on('inventory.reserved', (e) => e.payload.variantIds.forEach(variant)),
+      this.events.on('inventory.released', (e) => e.payload.variantIds.forEach(variant)),
       this.events.on('variant.price_changed', (e) => variant(e.payload.variantId)),
       this.events.on('variant.updated', (e) => variant(e.payload.variantId)),
       this.events.on('product.created', (e) => product(e.payload.productId)),

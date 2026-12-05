@@ -7,6 +7,7 @@ import { CatalogModule } from './catalog/catalog.module';
 import { MediaModule } from './media/media.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { JobsModule } from './jobs/jobs.module';
+import { CheckoutModule } from './checkout/checkout.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { JobsModule } from './jobs/jobs.module';
     CatalogModule,
     MediaModule,
     InventoryModule,
+    CheckoutModule,
     JobsModule,
     HealthModule,
   ],

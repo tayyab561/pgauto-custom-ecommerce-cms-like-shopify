@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_LINE_QUANTITY } from '../checkout/rules';
 
 /** Boundary validation for catalog routes (CLAUDE.md: zod at every boundary). */
 
@@ -47,6 +48,12 @@ export const createProductSchema = z.object({
   publishedAt: z.coerce.date().nullish(),
   metaTitle: z.string().trim().max(200).nullish(),
   metaDescription: z.string().trim().max(500).nullish(),
+  // Quantity rules (M5): wheels are 4 / 4. No .default(): updateProductSchema
+  // is this schema made partial, and zod applies defaults even then, so a
+  // default here would reset the rule on every unrelated edit. The service
+  // fills in 1 on create.
+  minOrderQuantity: z.number().int().min(1).max(MAX_LINE_QUANTITY).optional(),
+  orderQuantityStep: z.number().int().min(1).max(MAX_LINE_QUANTITY).optional(),
   categoryIds: z.array(z.string().trim().min(1)).max(20).default([]),
   optionTypes: z.array(optionTypeSchema).max(3).default([]),
   variants: z.array(variantInputSchema).min(1).max(250),

@@ -173,8 +173,10 @@ price, compare-at, currency.
   feed item, never a $0 price.
 - Rule (`deriveAvailability`): product not `ACTIVE` → `UNAVAILABLE`;
   untracked → `IN_STOCK`; otherwise in stock when Σ max(0, on_hand − reserved)
-  over active locations > 0. Quantity rules (min 4 / step 4) arrive with cart
-  in M5.
+  over active locations ≥ the product's minimum quantity (M5: a wheel with
+  three left is not a set, so it is `OUT_OF_STOCK` for page, feed and cart
+  alike). The snapshot also carries `min_quantity` / `quantity_step`.
+  See [cart-checkout.md](cart-checkout.md).
 
 ## Domain events
 
@@ -286,7 +288,7 @@ is a 400.
   spreadsheet work") will need at least a scheduled URL fetch before launch.
 - **CSV only, no XLSX** — XLSX parsing would be a new dependency; suppliers
   export CSV today.
-- **Reservations** (`reserved`) are read by availability but written by no
-  one until M5's checkout.
+- ~~Reservations are written by no one~~ — M5 writes `reserved` through
+  `inventory-reservations.ts` ([cart-checkout.md](cart-checkout.md)).
 - **No storefront endpoint yet.** `AvailabilityService.forVariants` is ready;
   the page (M8) and feed (M9) call it.

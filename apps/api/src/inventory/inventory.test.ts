@@ -252,7 +252,7 @@ describe('the ledger', () => {
     ).rejects.toThrow(/on_hand_nonnegative/);
   });
 
-  it('is the only path to on_hand: no source file but inventory-ledger.ts writes a level', () => {
+  it('is the only path to on_hand: no source file but the two level helpers writes a level', () => {
     const root = join(__dirname, '..');
     const offenders: string[] = [];
     const walk = (dir: string) => {
@@ -262,7 +262,10 @@ describe('the ledger', () => {
         else if (
           name.endsWith('.ts') &&
           !name.endsWith('.test.ts') &&
-          name !== 'inventory-ledger.ts'
+          // inventory-ledger.ts writes on_hand; inventory-reservations.ts
+          // (M5) writes reserved and is held to that by the test below.
+          name !== 'inventory-ledger.ts' &&
+          name !== 'inventory-reservations.ts'
         ) {
           const source = readFileSync(path, 'utf8');
           if (
@@ -277,6 +280,13 @@ describe('the ledger', () => {
     };
     walk(root);
     expect(offenders).toEqual([]);
+  });
+
+  it('the reservation helper writes reserved and never on_hand', () => {
+    const source = readFileSync(join(__dirname, 'inventory-reservations.ts'), 'utf8');
+    const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+    expect(code).toMatch(/SET reserved = reserved \+/);
+    expect(code).not.toMatch(/on_hand\s*=|onHand\s*:|inventoryLevel\.(update|upsert|create)/);
   });
 
   it('lists entries newest first in a fixed number of queries', async () => {

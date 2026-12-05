@@ -19,6 +19,9 @@ export interface AvailabilitySnapshot {
   priceMinor: number;
   compareAtMinor: number | null;
   currency: string;
+  /** The product's quantity rule (M5): the cart enforces it, the page shows it. */
+  minQuantity: number;
+  quantityStep: number;
   refreshedAt: Date;
 }
 
@@ -80,7 +83,9 @@ export class AvailabilityService {
           priceMinor: true,
           compareAtMinor: true,
           currency: true,
-          product: { select: { status: true } },
+          product: {
+            select: { status: true, minOrderQuantity: true, orderQuantityStep: true },
+          },
           inventoryItem: {
             select: {
               tracked: true,
@@ -112,6 +117,7 @@ export class AvailabilityService {
             onHand: level.onHand,
             reserved: level.reserved,
           })),
+          minQuantity: variant.product.minOrderQuantity,
         });
         const next = {
           status: derived.status,
@@ -120,6 +126,8 @@ export class AvailabilityService {
           priceMinor: variant.priceMinor,
           compareAtMinor: variant.compareAtMinor,
           currency: variant.currency,
+          minQuantity: variant.product.minOrderQuantity,
+          quantityStep: variant.product.orderQuantityStep,
         };
         const current = variant.availability;
         if (
@@ -129,7 +137,9 @@ export class AvailabilityService {
           JSON.stringify(current.locations) === JSON.stringify(next.locations) &&
           current.priceMinor === next.priceMinor &&
           current.compareAtMinor === next.compareAtMinor &&
-          current.currency === next.currency
+          current.currency === next.currency &&
+          current.minQuantity === next.minQuantity &&
+          current.quantityStep === next.quantityStep
         ) {
           continue;
         }
@@ -156,8 +166,12 @@ export class AvailabilityService {
    * The hot-path read: one query, no computation. Every requested id gets an
    * answer; one with no stored row yet is UNAVAILABLE.
    */
-  async forVariants(variantIds: string[]): Promise<Map<string, AvailabilitySnapshot>> {
-    const rows = await this.prisma.variantAvailability.findMany({
+  async forVariants(
+    variantIds: string[],
+    /** Pass the caller's transaction client when calling inside one (M5 checkout). */
+    client: Prisma.TransactionClient = this.prisma,
+  ): Promise<Map<string, AvailabilitySnapshot>> {
+    const rows = await client.variantAvailability.findMany({
       where: { variantId: { in: variantIds } },
     });
     const byId = new Map(rows.map((row) => [row.variantId, row]));
@@ -175,6 +189,8 @@ export class AvailabilityService {
               priceMinor: row.priceMinor,
               compareAtMinor: row.compareAtMinor,
               currency: row.currency,
+              minQuantity: row.minQuantity,
+              quantityStep: row.quantityStep,
               refreshedAt: row.refreshedAt,
             }
           : {
@@ -185,6 +201,8 @@ export class AvailabilityService {
               priceMinor: 0,
               compareAtMinor: null,
               currency: 'USD',
+              minQuantity: 1,
+              quantityStep: 1,
               refreshedAt: new Date(0),
             },
       );

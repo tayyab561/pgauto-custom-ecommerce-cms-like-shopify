@@ -13,7 +13,7 @@ import { QueueService } from './common/queue.service';
  *
  * Runs the work that must never occupy a web request — image derivative
  * generation, CSV import analysis/apply, supplier sync (dry run, apply,
- * rollback), availability refresh, and scheduled cleanup. It boots the
+ * rollback), availability refresh, reservation expiry, and scheduled cleanup. It boots the
  * full Nest application context so jobs use exactly the same services,
  * permission checks, and audit trail as HTTP callers. Payload validation and
  * actor resolution live in JobDispatcherService.
@@ -77,6 +77,16 @@ async function bootstrap(): Promise<void> {
     {},
   );
   await queues.enqueue(QUEUE_NAMES.inventory, JOB_NAMES.refreshAvailability, {});
+
+  // Reservation expiry (M5): checkout holds lapse after 15 minutes and unpaid
+  // orders are cancelled after their payment window; both give stock back.
+  await queues.schedule(
+    QUEUE_NAMES.inventory,
+    'release-expired-reservations',
+    { pattern: '* * * * *' },
+    JOB_NAMES.releaseExpiredReservations,
+    {},
+  );
 
   logger.log(`Worker ready. Queues: ${Object.values(QUEUE_NAMES).join(', ')}`);
 

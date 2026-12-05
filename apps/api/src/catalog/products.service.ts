@@ -162,6 +162,8 @@ export class ProductsService {
           publishedAt: input.publishedAt ?? (input.status === 'ACTIVE' ? new Date() : null),
           metaTitle: input.metaTitle ?? null,
           metaDescription: input.metaDescription ?? null,
+          minOrderQuantity: input.minOrderQuantity ?? 1,
+          orderQuantityStep: input.orderQuantityStep ?? 1,
           categories: { create: input.categoryIds.map((categoryId) => ({ categoryId })) },
         },
       });
@@ -244,6 +246,8 @@ export class ProductsService {
       }
     }
     if (input.publishedAt !== undefined) data.publishedAt = input.publishedAt ?? null;
+    if (input.minOrderQuantity !== undefined) data.minOrderQuantity = input.minOrderQuantity;
+    if (input.orderQuantityStep !== undefined) data.orderQuantityStep = input.orderQuantityStep;
 
     const trackedKeys = [
       'title',
@@ -254,6 +258,8 @@ export class ProductsService {
       'publishedAt',
       'metaTitle',
       'metaDescription',
+      'minOrderQuantity',
+      'orderQuantityStep',
     ];
 
     const { after, changed } = await this.prisma.$transaction(async (tx) => {

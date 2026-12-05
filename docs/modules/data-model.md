@@ -4,7 +4,7 @@ Status: complete. Schema lives in
 [packages/db/prisma/schema.prisma](../../packages/db/prisma/schema.prisma);
 migrations in `packages/db/prisma/migrations/`.
 
-38 tables. Four of them came with M4 (see [inventory.md](inventory.md)). Every rule in this document is enforced by
+41 tables. Four of them came with M4 (see [inventory.md](inventory.md)) and three with M5 (see [cart-checkout.md](cart-checkout.md)). Every rule in this document is enforced by
 [`src/schema.test.ts`](../../packages/db/src/schema.test.ts), which introspects
 the real Postgres schema rather than the Prisma file — a future migration that
 breaks a convention fails the suite.
@@ -50,6 +50,13 @@ erDiagram
     customers ||--o{ orders : "places"
     carts ||--o{ cart_lines : "holds"
     variants ||--o{ cart_lines : ""
+    carts ||--o| checkouts : "checked out by"
+    shipping_rates ||--o{ checkouts : "chosen in"
+    checkouts |o--o| orders : "places"
+    checkouts ||--o{ inventory_reservations : "holds stock by"
+    orders ||--o{ inventory_reservations : "inherits"
+    inventory_levels ||--o{ inventory_reservations : "reserved at"
+    variants ||--o{ inventory_reservations : ""
 
     orders ||--o{ order_lines : "itemizes"
     variants ||--o{ order_lines : ""
@@ -141,8 +148,37 @@ erDiagram
         string customer_id FK
         enum status
         int total_minor
-        string idempotency_key UK
+        string idempotency_key UK "checkout id + client key"
         json shipping_address "snapshot"
+        string shipping_method "rate name snapshot"
+        string tax_provider "none until M6 (Stripe Tax)"
+    }
+    checkouts {
+        string id PK
+        string cart_id FK, UK
+        enum status "OPEN COMPLETED"
+        string email
+        json shipping_address
+        string shipping_rate_id FK
+        string order_id FK, UK
+    }
+    inventory_reservations {
+        string id PK
+        string checkout_id FK
+        string order_id FK "set when placed"
+        string inventory_level_id FK
+        string variant_id FK
+        int quantity
+        enum status "ACTIVE RELEASED COMMITTED"
+        datetime expires_at
+    }
+    shipping_rates {
+        string id PK
+        string name
+        enum kind "FLAT WEIGHT PRICE"
+        int amount_minor
+        int free_over_minor
+        boolean is_active
     }
     admin_users {
         string id PK
@@ -230,6 +266,21 @@ by `AvailabilityService.refresh` in a queued job and rebuilt in full every 15
 minutes (CLAUDE.md: materialize and refresh via jobs, never evaluate in a
 request). All three consumers read the same row, which is what makes them
 unable to disagree. Details: [inventory.md](inventory.md#availability-one-truth).
+
+### Reservations: `reserved` is a sum, kept by one writer (M5)
+
+`inventory_reservations` holds units at one level for one checkout, and for
+its order once placed. `inventory_levels.reserved` always equals the sum of
+the level's `ACTIVE` reservations; only
+`apps/api/src/inventory/inventory-reservations.ts` writes it, under row
+locks, in the same transaction as the reservation rows (a test enforces both
+the single writer and the sum). Reservations are operational, not
+accounting: unlike the ledger they have foreign keys and cascade with their
+level, variant or checkout.
+
+`products.min_order_quantity` / `order_quantity_step` (wheels 4 / 4) are
+copied into `variant_availability` by the refresh job, so the page, the feed
+and the cart read the quantity rule from the same row as the price.
 
 ### The inventory ledger has no foreign keys
 
@@ -328,7 +379,15 @@ room for self-fulfillment later without a migration.
 | `carts`                     | `(customer_id)`                                | cart merge on login                               |
 | `carts`                     | `(status, updated_at)`                         | abandoned-cart sweep job                          |
 | `cart_lines`                | `(cart_id, variant_id)` unique                 | add-to-cart upsert                                |
-| `cart_lines`                | `(variant_id)`                                 | reservation release                               |
+| `cart_lines`                | `(variant_id)`                                 | variant deletion cascade                          |
+| `checkouts`                 | `cart_id` unique, `order_id` unique            | one checkout per cart, one order per checkout     |
+| `checkouts`                 | `(shipping_rate_id)`                           | rate deletion (SET NULL)                          |
+| `checkouts`                 | `(status, updated_at)`                         | stale-checkout reporting                          |
+| `inventory_reservations`    | `(checkout_id, status)`                        | a checkout's active holds                         |
+| `inventory_reservations`    | `(order_id)`                                   | release on order cancellation                     |
+| `inventory_reservations`    | `(status, expires_at)`                         | expiry sweep                                      |
+| `inventory_reservations`    | `(inventory_level_id)`, `(variant_id)`         | reserved = Σ active per level; cascades           |
+| `shipping_rates`            | `(is_active, position)`                        | active rates in admin order                       |
 | `orders`                    | `(customer_id)`                                | customer order history                            |
 | `orders`                    | `(status, placed_at)`                          | admin order list                                  |
 | `orders`                    | `idempotency_key` unique                       | duplicate order-submit protection                 |

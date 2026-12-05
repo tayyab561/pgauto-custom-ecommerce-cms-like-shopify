@@ -5,6 +5,7 @@ import { ImportService } from '../catalog/import.service';
 import { JobActorService } from '../common/job-actor.service';
 import { AvailabilityService } from '../inventory/availability.service';
 import { SupplierSyncService } from '../inventory/supplier-sync.service';
+import { CheckoutService } from '../checkout/checkout.service';
 
 /**
  * Routes a queued job to the service that does the work.
@@ -21,6 +22,7 @@ export class JobDispatcherService {
     private readonly jobActors: JobActorService,
     private readonly availability: AvailabilityService,
     private readonly supplierSync: SupplierSyncService,
+    private readonly checkouts: CheckoutService,
   ) {}
 
   async dispatch(jobName: string, data: unknown): Promise<unknown> {
@@ -88,6 +90,10 @@ export class JobDispatcherService {
         }
         const run = await this.supplierSync.rollback(syncRunId, actor);
         return { status: run.status };
+      }
+      case JOB_NAMES.releaseExpiredReservations: {
+        parseJobPayload(jobName, data);
+        return this.checkouts.expireReservations();
       }
     }
   }

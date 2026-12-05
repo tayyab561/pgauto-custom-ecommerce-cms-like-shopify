@@ -147,17 +147,20 @@ model Category {
 }
 
 model Product {
-  id              String        @id @default(cuid())
-  brandId         String?       @map("brand_id")
-  title           String
-  slug            String        @unique
-  description     String?
-  status          ProductStatus @default(DRAFT)
-  publishedAt     DateTime?     @map("published_at")
-  metaTitle       String?       @map("meta_title")
-  metaDescription String?       @map("meta_description")
-  createdAt       DateTime      @default(now()) @map("created_at")
-  updatedAt       DateTime      @updatedAt @map("updated_at")
+  id                String        @id @default(cuid())
+  brandId           String?       @map("brand_id")
+  title             String
+  slug              String        @unique
+  description       String?
+  status            ProductStatus @default(DRAFT)
+  publishedAt       DateTime?     @map("published_at")
+  metaTitle         String?       @map("meta_title")
+  metaDescription   String?       @map("meta_description")
+  /// M5 quantity rules: wheels are 4 / 4 (sold in sets). CHECK ≥ 1.
+  minOrderQuantity  Int           @default(1) @map("min_order_quantity")
+  orderQuantityStep Int           @default(1) @map("order_quantity_step")
+  createdAt         DateTime      @default(now()) @map("created_at")
+  updatedAt         DateTime      @updatedAt @map("updated_at")
 
   brand       Brand?              @relation(fields: [brandId], references: [id], onDelete: SetNull)
   optionTypes ProductOptionType[]
@@ -235,7 +238,7 @@ model Variant {
   createdAt      DateTime @default(now()) @map("created_at")
   updatedAt      DateTime @updatedAt @map("updated_at")
 
-  product          Product              @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product          Product                @relation(fields: [productId], references: [id], onDelete: Cascade)
   optionValues     VariantOptionValue[]
   images           ProductImage[]
   inventoryItem    InventoryItem?
@@ -243,6 +246,7 @@ model Variant {
   supplierProducts SupplierProduct[]
   cartLines        CartLine[]
   orderLines       OrderLine[]
+  reservations     InventoryReservation[]
 
   @@index([productId])
   @@index([mpn])
@@ -540,8 +544,9 @@ model InventoryLevel {
   createdAt       DateTime @default(now()) @map("created_at")
   updatedAt       DateTime @updatedAt @map("updated_at")
 
-  inventoryItem InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
-  location      Location      @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  inventoryItem InventoryItem          @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  location      Location               @relation(fields: [locationId], references: [id], onDelete: Restrict)
+  reservations  InventoryReservation[]
 
   @@unique([inventoryItemId, locationId])
   @@index([locationId])
@@ -682,6 +687,9 @@ model VariantAvailability {
   priceMinor        Int                @map("price_minor")
   compareAtMinor    Int?               @map("compare_at_minor")
   currency          String             @db.VarChar(3)
+  /// Copied from the product's quantity rule so page, feed and cart read one row.
+  minQuantity       Int                @default(1) @map("min_quantity")
+  quantityStep      Int                @default(1) @map("quantity_step")
   refreshedAt       DateTime           @map("refreshed_at")
   createdAt         DateTime           @default(now()) @map("created_at")
   updatedAt         DateTime           @updatedAt @map("updated_at")
@@ -749,6 +757,7 @@ enum CartStatus {
   ACTIVE
   CONVERTED
   ABANDONED
+  MERGED
 
   @@map("cart_status")
 }
@@ -765,6 +774,7 @@ model Cart {
 
   customer Customer?  @relation(fields: [customerId], references: [id], onDelete: SetNull)
   lines    CartLine[]
+  checkout Checkout?
 
   @@index([customerId])
   @@index([status, updatedAt])
@@ -824,15 +834,22 @@ model Order {
   billingAddress  Json?       @map("billing_address")
   note            String?
   idempotencyKey  String?     @unique @map("idempotency_key")
+  /// Snapshot of the shipping rate's name at order time (M5).
+  shippingMethod  String?     @map("shipping_method")
+  /// Which TaxCalculator priced the tax ('none' in dev/test; Stripe Tax from M6) and its calculation id.
+  taxProvider     String?     @map("tax_provider")
+  taxReference    String?     @map("tax_reference")
   placedAt        DateTime?   @map("placed_at")
   createdAt       DateTime    @default(now()) @map("created_at")
   updatedAt       DateTime    @updatedAt @map("updated_at")
 
-  customer  Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
-  lines     OrderLine[]
-  payments  Payment[]
-  shipments Shipment[]
-  refunds   Refund[]
+  customer     Customer?              @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  lines        OrderLine[]
+  payments     Payment[]
+  shipments    Shipment[]
+  refunds      Refund[]
+  checkout     Checkout?
+  reservations InventoryReservation[]
 
   @@index([customerId])
   @@index([status, placedAt])
@@ -971,4 +988,107 @@ model Refund {
   @@index([orderId])
   @@index([paymentId])
   @@map("refunds")
+}
+
+// ---------------------------------------------------------------------------
+// M5 — checkout, reservations, shipping rates
+// ---------------------------------------------------------------------------
+
+enum CheckoutStatus {
+  OPEN
+  COMPLETED
+
+  @@map("checkout_status")
+}
+
+/// One per cart: the resumable state between "begin checkout" and an order.
+model Checkout {
+  id              String         @id @default(cuid())
+  cartId          String         @unique @map("cart_id")
+  status          CheckoutStatus @default(OPEN)
+  email           String?
+  shippingAddress Json?          @map("shipping_address")
+  billingAddress  Json?          @map("billing_address")
+  shippingRateId  String?        @map("shipping_rate_id")
+  orderId         String?        @unique @map("order_id")
+  createdAt       DateTime       @default(now()) @map("created_at")
+  updatedAt       DateTime       @updatedAt @map("updated_at")
+
+  cart         Cart                   @relation(fields: [cartId], references: [id], onDelete: Restrict)
+  shippingRate ShippingRate?          @relation(fields: [shippingRateId], references: [id], onDelete: SetNull)
+  order        Order?                 @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  reservations InventoryReservation[]
+
+  @@index([shippingRateId])
+  @@index([status, updatedAt])
+  @@map("checkouts")
+}
+
+enum ReservationStatus {
+  ACTIVE
+  RELEASED
+  COMMITTED
+
+  @@map("reservation_status")
+}
+
+/// Units held at one level for one checkout (and, once placed, its order).
+/// `inventory_levels.reserved` = Σ quantity of ACTIVE rows at that level;
+/// written only by apps/api/src/inventory/inventory-reservations.ts.
+model InventoryReservation {
+  id               String            @id @default(cuid())
+  checkoutId       String            @map("checkout_id")
+  orderId          String?           @map("order_id")
+  inventoryLevelId String            @map("inventory_level_id")
+  variantId        String            @map("variant_id")
+  quantity         Int
+  status           ReservationStatus @default(ACTIVE)
+  expiresAt        DateTime          @map("expires_at")
+  releasedAt       DateTime?         @map("released_at")
+  releaseReason    String?           @map("release_reason")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  updatedAt        DateTime          @updatedAt @map("updated_at")
+
+  checkout       Checkout       @relation(fields: [checkoutId], references: [id], onDelete: Cascade)
+  order          Order?         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  inventoryLevel InventoryLevel @relation(fields: [inventoryLevelId], references: [id], onDelete: Cascade)
+  variant        Variant        @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@index([checkoutId, status])
+  @@index([orderId])
+  @@index([status, expiresAt])
+  @@index([inventoryLevelId])
+  @@index([variantId])
+  @@map("inventory_reservations")
+}
+
+enum ShippingRateKind {
+  FLAT
+  WEIGHT
+  PRICE
+
+  @@map("shipping_rate_kind")
+}
+
+/// Rule-based shipping (ADR 0002: dropship, no carrier quoting).
+model ShippingRate {
+  id               String           @id @default(cuid())
+  name             String
+  kind             ShippingRateKind
+  amountMinor      Int              @map("amount_minor")
+  currency         String           @default("USD") @db.VarChar(3)
+  minSubtotalMinor Int?             @map("min_subtotal_minor")
+  maxSubtotalMinor Int?             @map("max_subtotal_minor")
+  minWeightGrams   Int?             @map("min_weight_grams")
+  maxWeightGrams   Int?             @map("max_weight_grams")
+  freeOverMinor    Int?             @map("free_over_minor")
+  isActive         Boolean          @default(true) @map("is_active")
+  position         Int              @default(0)
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  checkouts Checkout[]
+
+  @@index([isActive, position])
+  @@map("shipping_rates")
 }
