@@ -39,30 +39,38 @@ export const variantInputSchema = z.object({
 });
 export type VariantInput = z.infer<typeof variantInputSchema>;
 
-export const createProductSchema = z.object({
+/**
+ * Product fields with no defaults. Create adds its defaults on top; update is
+ * this made partial. zod applies `.default()` even inside `.partial()`, so a
+ * default on a shared field would fill in on every PATCH that omits it —
+ * which is how `PATCH {title}` used to reset status to DRAFT and wipe the
+ * categories (hardening pass 2, #1).
+ */
+const productFieldsSchema = z.object({
   title: z.string().trim().min(1).max(200),
   handle: handleSchema.optional(),
   description: z.string().max(20_000).nullish(),
   brandId: z.string().trim().min(1).nullish(),
-  status: productStatusSchema.default('DRAFT'),
+  status: productStatusSchema,
   publishedAt: z.coerce.date().nullish(),
   metaTitle: z.string().trim().max(200).nullish(),
   metaDescription: z.string().trim().max(500).nullish(),
-  // Quantity rules (M5): wheels are 4 / 4. No .default(): updateProductSchema
-  // is this schema made partial, and zod applies defaults even then, so a
-  // default here would reset the rule on every unrelated edit. The service
-  // fills in 1 on create.
+  // Quantity rules (M5): wheels are 4 / 4. The service fills in 1 on create.
   minOrderQuantity: z.number().int().min(1).max(MAX_LINE_QUANTITY).optional(),
   orderQuantityStep: z.number().int().min(1).max(MAX_LINE_QUANTITY).optional(),
-  categoryIds: z.array(z.string().trim().min(1)).max(20).default([]),
+  categoryIds: z.array(z.string().trim().min(1)).max(20),
+});
+
+export const createProductSchema = productFieldsSchema.extend({
+  status: productStatusSchema.default('DRAFT'),
+  categoryIds: productFieldsSchema.shape.categoryIds.default([]),
   optionTypes: z.array(optionTypeSchema).max(3).default([]),
   variants: z.array(variantInputSchema).min(1).max(250),
 });
 export type CreateProductInput = z.infer<typeof createProductSchema>;
 
-export const updateProductSchema = createProductSchema
-  .omit({ variants: true, optionTypes: true })
-  .partial();
+/** Only the fields sent change: no defaults (see productFieldsSchema). */
+export const updateProductSchema = productFieldsSchema.partial();
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 
 export const updateVariantSchema = variantInputSchema.partial().omit({ optionValues: true });

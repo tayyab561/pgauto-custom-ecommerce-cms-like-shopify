@@ -25,6 +25,12 @@ export interface TaxLine {
 }
 
 export interface TaxRequest {
+  /**
+   * Who the calculation is for (the checkout id). A provider that caches must
+   * key on it: a Stripe Tax calculation becomes a transaction at most once, so
+   * two orders must never share one even when their carts are identical.
+   */
+  scope: string;
   currency: string;
   lines: TaxLine[];
   shipping: Money;
@@ -55,6 +61,18 @@ export interface TaxCalculator {
 }
 
 export const TAX_CALCULATOR = Symbol('TAX_CALCULATOR');
+
+/**
+ * The provider can't tax this ship-to address (Stripe Tax:
+ * customer_tax_location_invalid). The shopper must correct it; any other
+ * calculator error means tax is unavailable right now.
+ */
+export class TaxAddressError extends Error {
+  constructor(message = 'The shipping address could not be used to calculate tax') {
+    super(message);
+    this.name = 'TaxAddressError';
+  }
+}
 
 /** Charges no tax. Refused in production: see taxCalculatorProvider. */
 export class NoTaxCalculator implements TaxCalculator {

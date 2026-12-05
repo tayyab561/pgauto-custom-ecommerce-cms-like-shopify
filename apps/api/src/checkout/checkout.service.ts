@@ -4,6 +4,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { Prisma } from '@pgautohub/db';
@@ -40,7 +41,13 @@ import {
 } from './cart-pricing';
 import { CartService } from './cart.service';
 import { ShippingRatesService } from './shipping-rates.service';
-import { TAX_CALCULATOR, type TaxCalculator, type TaxResult } from './tax';
+import {
+  TAX_CALCULATOR,
+  TaxAddressError,
+  type TaxCalculator,
+  type TaxRequest,
+  type TaxResult,
+} from './tax';
 import type { Shopper } from './shopper';
 
 type Tx = Prisma.TransactionClient;
@@ -67,6 +74,12 @@ interface Quote {
   shipping: ShippingOption | null;
   shipTo: UsAddress | null;
   tax: TaxResult | null;
+  /**
+   * Why tax (and so the total) is missing although everything else is ready:
+   * the provider rejected the address, or could not be reached. The view shows
+   * it; placing an order is refused until it clears.
+   */
+  taxError: 'TAX_ADDRESS_INVALID' | 'TAX_UNAVAILABLE' | null;
   total: Money | null;
   /** Identifies the inputs of this quote; re-checked under lock before an order is written. */
   fingerprint: string;
@@ -503,19 +516,27 @@ export class CheckoutService {
     const shipTo = parsedAddress.success ? parsedAddress.data : null;
 
     let tax: TaxResult | null = null;
+    let taxError: Quote['taxError'] = null;
     let total: Money | null = null;
     if (priced.purchasable && shipping && shipTo) {
-      tax = await this.tax.calculate({
-        currency: checkout.cart.currency,
-        lines: priced.lines.map((l) => ({
-          variantId: l.variantId,
-          sku: l.sku,
-          quantity: l.quantity,
-          amount: l.lineTotal,
-        })),
-        shipping: shipping.amount,
-        shipTo,
-      });
+      try {
+        tax = await this.calculateTax({
+          scope: checkout.id,
+          currency: checkout.cart.currency,
+          lines: priced.lines.map((l) => ({
+            variantId: l.variantId,
+            sku: l.sku,
+            quantity: l.quantity,
+            amount: l.lineTotal,
+          })),
+          shipping: shipping.amount,
+          shipTo,
+        });
+      } catch (err) {
+        taxError = err instanceof TaxAddressError ? 'TAX_ADDRESS_INVALID' : 'TAX_UNAVAILABLE';
+      }
+    }
+    if (tax && shipping) {
       total = orderTotals({
         lineTotals: priced.lines.map((l) => l.lineTotal),
         shipping: shipping.amount,
@@ -529,9 +550,21 @@ export class CheckoutService {
       shipping,
       shipTo,
       tax,
+      taxError,
       total,
       fingerprint: fingerprint(priced, shipping),
     };
+  }
+
+  /** The tax call, logged on failure by kind and message only (never the request: it holds the address). */
+  private async calculateTax(request: TaxRequest): Promise<TaxResult> {
+    try {
+      return await this.tax.calculate(request);
+    } catch (err) {
+      const name = err instanceof Error ? err.name : 'unknown';
+      this.logger.warn(`Tax calculation failed for checkout ${request.scope}: ${name}`);
+      throw err;
+    }
   }
 
   private assertPlaceable(checkout: CheckoutRow, quote: Quote): void {
@@ -550,6 +583,20 @@ export class CheckoutService {
     if (!quote.priced.purchasable) {
       throw conflict('CART_PROBLEMS', 'Some items in your cart can’t be bought as they are', {
         lines: quote.priced.lines.filter((l) => l.problem).map(pricedLineView),
+      });
+    }
+    if (quote.taxError === 'TAX_ADDRESS_INVALID') {
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        code: 'TAX_ADDRESS_INVALID',
+        message: 'Tax can’t be calculated for this shipping address. Check it and try again.',
+      });
+    }
+    if (quote.taxError || !quote.tax || !quote.total) {
+      throw new ServiceUnavailableException({
+        statusCode: 503,
+        code: 'TAX_UNAVAILABLE',
+        message: 'Tax can’t be calculated right now. Please try again in a moment.',
       });
     }
   }
@@ -584,6 +631,7 @@ export class CheckoutService {
       })),
       shippingMinor: quote.shipping?.amount.amountMinor ?? null,
       taxMinor: quote.tax?.tax.amountMinor ?? null,
+      taxError: quote.taxError,
       totalMinor: quote.total?.amountMinor ?? null,
       reservation: {
         heldUnits: holds.reduce((sum, h) => sum + h.quantity, 0),

@@ -46,13 +46,25 @@ import { CurrentShopper, type Shopper, ShopperGuard, applyCartCookie } from './s
 const idParam = new ZodBody(z.string().trim().min(1).max(64));
 const idempotencyHeader = new ZodBody(idempotencyKeySchema.describe('Idempotency-Key'));
 
+/**
+ * Per-IP limits on the public cart and checkout routes (hardening 2). Each
+ * checkout read or write may cost a Stripe Tax call, and each cart write takes
+ * row locks: an unthrottled client could run up the bill or the lock queue.
+ * Set well above what a person clicking through a purchase can reach.
+ */
+const CART_READ_LIMIT = { scope: 'cart-read', limit: 600, windowSeconds: 600 };
+const CART_WRITE_LIMIT = { scope: 'cart-write', limit: 300, windowSeconds: 600 };
+const CHECKOUT_READ_LIMIT = { scope: 'checkout-read', limit: 600, windowSeconds: 600 };
+const CHECKOUT_WRITE_LIMIT = { scope: 'checkout-write', limit: 120, windowSeconds: 600 };
+
 /** The shopper's own cart. No route takes a cart id: the cart is whoever is asking. */
 @Controller('carts/current')
-@UseGuards(ShopperGuard)
+@UseGuards(RateLimitGuard, ShopperGuard)
 export class CartsController {
   constructor(private readonly carts: CartService) {}
 
   @Get()
+  @RateLimit(CART_READ_LIMIT)
   async current(@CurrentShopper() shopper: Shopper, @Res({ passthrough: true }) res: Response) {
     const { cart, cookie } = await this.carts.view(shopper);
     applyCartCookie(res, cookie);
@@ -61,6 +73,7 @@ export class CartsController {
 
   @Post('lines')
   @HttpCode(HttpStatus.OK)
+  @RateLimit(CART_WRITE_LIMIT)
   async add(
     @CurrentShopper() shopper: Shopper,
     @Body(new ZodBody(addCartLineSchema)) body: AddCartLineInput,
@@ -72,6 +85,7 @@ export class CartsController {
   }
 
   @Put('lines/:variantId')
+  @RateLimit(CART_WRITE_LIMIT)
   async set(
     @CurrentShopper() shopper: Shopper,
     @Param('variantId', idParam) variantId: string,
@@ -84,6 +98,7 @@ export class CartsController {
   }
 
   @Delete('lines/:variantId')
+  @RateLimit(CART_WRITE_LIMIT)
   async remove(
     @CurrentShopper() shopper: Shopper,
     @Param('variantId', idParam) variantId: string,
@@ -118,6 +133,7 @@ export class CheckoutsController {
 
   @Post()
   @HttpCode(HttpStatus.OK)
+  @RateLimit(CHECKOUT_WRITE_LIMIT)
   async start(@CurrentShopper() shopper: Shopper, @Res({ passthrough: true }) res: Response) {
     const { checkout, cookie } = await this.checkouts.start(shopper);
     applyCartCookie(res, cookie);
@@ -125,11 +141,13 @@ export class CheckoutsController {
   }
 
   @Get(':id')
+  @RateLimit(CHECKOUT_READ_LIMIT)
   async get(@CurrentShopper() shopper: Shopper, @Param('id', idParam) id: string) {
     return { checkout: await this.checkouts.get(shopper, id) };
   }
 
   @Patch(':id')
+  @RateLimit(CHECKOUT_WRITE_LIMIT)
   async update(
     @CurrentShopper() shopper: Shopper,
     @Param('id', idParam) id: string,

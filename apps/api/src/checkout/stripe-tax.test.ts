@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { money } from '@pgautohub/shared';
 import type { RedisService } from '../common/redis.service';
 import { StripeTaxCalculator, type StripeTaxApi } from './stripe-tax';
-import type { TaxRequest } from './tax';
+import { TaxAddressError, type TaxRequest } from './tax';
 
 /** Stripe Tax mapping and caching against a fake client: no network. */
 
@@ -50,6 +50,7 @@ function fakeRedis() {
 }
 
 const request: TaxRequest = {
+  scope: 'checkout_1',
   currency: 'USD',
   lines: [{ variantId: 'v1', sku: 'WHL-1', quantity: 4, amount: money(100_000) }],
   shipping: money(1_500),
@@ -97,6 +98,29 @@ describe('StripeTaxCalculator', () => {
     expect(calls.calculations).toHaveLength(1);
     await calculator.calculate({ ...request, shipTo: { ...request.shipTo, postalCode: '78701' } });
     expect(calls.calculations).toHaveLength(2);
+  });
+
+  it('never shares a calculation between two checkouts, even with identical carts', async () => {
+    // A calculation becomes a tax transaction at most once: a second order
+    // reusing it would fail to record its tax.
+    const { api, calls } = fakeStripe();
+    const calculator = new StripeTaxCalculator(api, fakeRedis().redis);
+    const first = await calculator.calculate(request);
+    const other = await calculator.calculate({ ...request, scope: 'checkout_2' });
+    expect(calls.calculations).toHaveLength(2);
+    expect(other.reference).not.toBe(first.reference);
+  });
+
+  it('reports an address Stripe cannot tax as TaxAddressError, and passes other failures on', async () => {
+    const { api } = fakeStripe();
+    let failure: Error & { code?: string } = Object.assign(new Error('bad location'), {
+      code: 'customer_tax_location_invalid',
+    });
+    api.tax.calculations.create = () => Promise.reject(failure);
+    const calculator = new StripeTaxCalculator(api, fakeRedis().redis);
+    await expect(calculator.calculate(request)).rejects.toBeInstanceOf(TaxAddressError);
+    failure = Object.assign(new Error('connection reset'), { code: 'api_connection_error' });
+    await expect(calculator.calculate(request)).rejects.toThrow('connection reset');
   });
 
   it('ignores a corrupt cache entry rather than trusting it', async () => {

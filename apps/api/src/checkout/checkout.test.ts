@@ -961,3 +961,48 @@ describe('admin: shipping rates and carts', () => {
     expect(ids).toContain(free.id);
   });
 });
+
+describe('public route rate limits', () => {
+  /** Fills a scope's window for this client so the next request is over the limit. */
+  async function exhaust(scope: string, limit: number) {
+    const keys = await h.redis.client.keys(`ratelimit:${scope}:*`);
+    expect(keys.length).toBeGreaterThan(0);
+    for (const key of keys) await h.redis.client.set(key, String(limit), 'EX', 600);
+  }
+
+  it('cart writes past the window get 429 with Retry-After data; reads keep a separate budget', async () => {
+    const item = await createSellable(h.prisma, availability, { stock: [8] });
+    const added = await api()
+      .post('/api/v1/carts/current/lines')
+      .send({ variantId: item.variantId, quantity: 4 })
+      .expect(200);
+    const cookie = cartCookie(added)!;
+    await exhaust('cart-write', 300);
+
+    const refused = await api()
+      .put(`/api/v1/carts/current/lines/${item.variantId}`)
+      .set('Cookie', cookie)
+      .send({ quantity: 8 })
+      .expect(429);
+    expect(refused.body.retryAfter).toBeGreaterThan(0);
+    const cart = await api().get('/api/v1/carts/current').set('Cookie', cookie).expect(200);
+    expect(cart.body.cart.lines[0].quantity).toBe(4);
+  });
+
+  it('checkout start and update share one write budget (each may cost a tax call)', async () => {
+    const item = await createSellable(h.prisma, availability, { stock: [4] });
+    const added = await api()
+      .post('/api/v1/carts/current/lines')
+      .send({ variantId: item.variantId, quantity: 4 })
+      .expect(200);
+    const cookie = cartCookie(added)!;
+    const started = await api().post('/api/v1/checkouts').set('Cookie', cookie).expect(200);
+    await exhaust('checkout-write', 120);
+    await api()
+      .patch(`/api/v1/checkouts/${started.body.checkout.id}`)
+      .set('Cookie', cookie)
+      .send({ email: 'limit@example.test' })
+      .expect(429);
+    await api().post('/api/v1/checkouts').set('Cookie', cookie).expect(429);
+  });
+});

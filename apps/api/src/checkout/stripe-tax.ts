@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { money } from '@pgautohub/shared';
 import type { RedisService } from '../common/redis.service';
-import type { TaxCalculator, TaxRequest, TaxResult } from './tax';
+import { TaxAddressError, type TaxCalculator, type TaxRequest, type TaxResult } from './tax';
 
 /**
  * Stripe Tax (ADR 0002: buy, don't build). Checkout quotes tax with a Tax
@@ -93,12 +93,25 @@ export class StripeTaxCalculator implements TaxCalculator {
       },
     };
 
+    // Scoped to the checkout: one calculation per checkout, never shared by two
+    // orders (a calculation can be turned into a tax transaction only once).
     const key =
-      TAX_CACHE_PREFIX + createHash('sha256').update(JSON.stringify(params)).digest('hex');
+      TAX_CACHE_PREFIX +
+      createHash('sha256')
+        .update(JSON.stringify({ scope: request.scope, params }))
+        .digest('hex');
     const cached = await this.readCache(key, request.currency);
     if (cached) return cached;
 
-    const calculation = await this.stripe.tax.calculations.create(params);
+    let calculation: Awaited<ReturnType<StripeTaxApi['tax']['calculations']['create']>>;
+    try {
+      calculation = await this.stripe.tax.calculations.create(params);
+    } catch (err) {
+      if ((err as { code?: unknown } | null)?.code === 'customer_tax_location_invalid') {
+        throw new TaxAddressError();
+      }
+      throw err;
+    }
     if (!calculation.id) throw new Error('Stripe Tax returned a calculation without an id');
     const result: TaxResult = {
       tax: money(calculation.tax_amount_exclusive, request.currency),

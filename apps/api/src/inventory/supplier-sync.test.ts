@@ -17,6 +17,7 @@ import {
 } from '../../test/inventory-fixtures';
 import { JobDispatcherService } from '../jobs/job-dispatcher.service';
 import { DomainEventsService } from '../common/domain-events.service';
+import { StorageService } from '../common/storage.service';
 import { SupplierSyncService } from './supplier-sync.service';
 import { SupplierProfilesService } from './supplier-profiles.service';
 import { changeLevel, lockOrCreateLevel } from './inventory-ledger';
@@ -338,6 +339,25 @@ describe('anomaly halt (mandatory, no override)', () => {
     const after = await h.prisma.supplierSyncRun.findUniqueOrThrow({ where: { id: run.id } });
     expect(after.status).toBe('HALTED');
     expect((await stock(f)).slice(0, 3)).toEqual([10, 10, 10]);
+    expect(await h.prisma.inventoryLedgerEntry.count({ where: { syncRunId: run.id } })).toBe(0);
+  });
+
+  it('refuses to apply a stored file that changed after the preview (checksum mismatch)', async () => {
+    const f = await createSupplierFixture(h.prisma, { stock: [5, 5], link: true });
+    const run = await analyzeFile(f, restate(f, { 0: 6 }, [5, 5]));
+    expect(run.status).toBe('PREVIEW_READY');
+
+    // Someone with storage access swaps the object for a different file.
+    const swapped = restate(f, { 0: 999, 1: 999 }, [5, 5]);
+    await h.app.get(StorageService).put(run.storageKey, swapped.buffer, 'text/csv');
+
+    await sync.requestApply(owner, run.id);
+    await expect(
+      dispatcher.dispatch(JOB_NAMES.applySupplierSync, { syncRunId: run.id, actorId: owner.id }),
+    ).rejects.toThrow(/checksum/i);
+    const after = await h.prisma.supplierSyncRun.findUniqueOrThrow({ where: { id: run.id } });
+    expect(after.status).toBe('FAILED');
+    expect(await stock(f)).toEqual([5, 5]);
     expect(await h.prisma.inventoryLedgerEntry.count({ where: { syncRunId: run.id } })).toBe(0);
   });
 });

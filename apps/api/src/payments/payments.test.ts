@@ -26,6 +26,7 @@ import { AvailabilityService } from '../inventory/availability.service';
 import { CheckoutService } from '../checkout/checkout.service';
 import {
   TAX_CALCULATOR,
+  TaxAddressError,
   type TaxCalculator,
   type TaxRequest,
   type TaxResult,
@@ -102,7 +103,10 @@ class FakeTax implements TaxCalculator {
   static TAX = 1_234;
   calculations = 0;
   recorded: Array<{ reference: string; orderId: string }> = [];
+  /** When set, every calculation fails with it (provider outage, bad address). */
+  failWith: Error | null = null;
   calculate(request: TaxRequest): Promise<TaxResult> {
+    if (this.failWith) return Promise.reject(this.failWith);
     this.calculations += 1;
     return Promise.resolve({
       tax: money(FakeTax.TAX, request.currency),
@@ -152,6 +156,7 @@ beforeEach(async () => {
   await resetTestRedis(h.redis);
   gateway.failCreate = false;
   gateway.cancelAnswer = 'cancelled';
+  tax.failWith = null;
 });
 
 afterAll(async () => {
@@ -638,6 +643,75 @@ describe('payment succeeded', () => {
     expect(tax.recorded.filter((r) => r.orderId === order.orderId)).toEqual([
       { reference: row.taxReference!, orderId: order.orderId, orderNumber: order.orderNumber },
     ]);
+  });
+});
+
+describe('tax provider failures at checkout', () => {
+  async function readyCheckout(item: Sellable) {
+    const added = await api()
+      .post('/api/v1/carts/current/lines')
+      .send({ variantId: item.variantId, quantity: 4 })
+      .expect(200);
+    const cookie = cartCookie(added)!;
+    const started = await api().post('/api/v1/checkouts').set('Cookie', cookie).expect(200);
+    return { cookie, checkoutId: started.body.checkout.id as string };
+  }
+
+  it('an outage leaves the checkout viewable (no total) and refuses the order with 503, holding nothing new', async () => {
+    const item = await createSellable(h.prisma, availability, { stock: [4] });
+    const { cookie, checkoutId } = await readyCheckout(item);
+    tax.failWith = new Error('Stripe Tax timed out');
+    const ready = await api()
+      .patch(`/api/v1/checkouts/${checkoutId}`)
+      .set('Cookie', cookie)
+      .send({ email: 'pay@example.test', shippingAddress: ADDRESS, shippingRateId: rateId })
+      .expect(200);
+    expect(ready.body.checkout).toMatchObject({
+      taxMinor: null,
+      totalMinor: null,
+      taxError: 'TAX_UNAVAILABLE',
+    });
+    await api().get(`/api/v1/checkouts/${checkoutId}`).set('Cookie', cookie).expect(200);
+
+    const refused = await api()
+      .post(`/api/v1/checkouts/${checkoutId}/orders`)
+      .set('Cookie', cookie)
+      .set('Idempotency-Key', newKey())
+      .send({ expectedTotalMinor: 81_500 })
+      .expect(503);
+    expect(refused.body.code).toBe('TAX_UNAVAILABLE');
+    const unplaced = await h.prisma.checkout.findUniqueOrThrow({ where: { id: checkoutId } });
+    expect(unplaced.orderId).toBeNull();
+
+    // Back up: the same checkout prices and places normally.
+    tax.failWith = null;
+    const view = await api().get(`/api/v1/checkouts/${checkoutId}`).set('Cookie', cookie);
+    expect(view.body.checkout.taxError).toBeNull();
+    await api()
+      .post(`/api/v1/checkouts/${checkoutId}/orders`)
+      .set('Cookie', cookie)
+      .set('Idempotency-Key', newKey())
+      .send({ expectedTotalMinor: view.body.checkout.totalMinor })
+      .expect(201);
+  });
+
+  it('an address the provider cannot tax is the shopper’s to fix: 422 TAX_ADDRESS_INVALID', async () => {
+    const item = await createSellable(h.prisma, availability, { stock: [4] });
+    const { cookie, checkoutId } = await readyCheckout(item);
+    tax.failWith = new TaxAddressError();
+    const ready = await api()
+      .patch(`/api/v1/checkouts/${checkoutId}`)
+      .set('Cookie', cookie)
+      .send({ email: 'pay@example.test', shippingAddress: ADDRESS, shippingRateId: rateId })
+      .expect(200);
+    expect(ready.body.checkout.taxError).toBe('TAX_ADDRESS_INVALID');
+    const refused = await api()
+      .post(`/api/v1/checkouts/${checkoutId}/orders`)
+      .set('Cookie', cookie)
+      .set('Idempotency-Key', newKey())
+      .send({ expectedTotalMinor: 81_500 })
+      .expect(422);
+    expect(refused.body.code).toBe('TAX_ADDRESS_INVALID');
   });
 });
 

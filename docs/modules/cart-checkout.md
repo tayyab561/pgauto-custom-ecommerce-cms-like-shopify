@@ -301,8 +301,9 @@ Sending the last request again returns the same order with 200.
 - **An untracked variant's stock count is ignored in the cart's soft check**
   only when it is zero; a nonzero count on an untracked variant would cap the
   quantity. No untracked variant has levels today.
-- **Supplier sync and reservations both lock levels.** They lock in
-  different orders, so a sync apply racing a checkout on the same level can
-  deadlock; Postgres aborts one (the sync run then shows `FAILED` and can be
-  re-applied, or the checkout gets a 500 to retry). Rare at this scale;
-  worth ordering the sync's locks by id in the next hardening pass.
+- ~~**Supplier sync and reservations both lock levels** in different
+  orders~~ — fixed in hardening pass 2: sync apply and rollback now lock in
+  id order too ([hardening-2.md](hardening-2.md)).
+- Hardening pass 2 also added per-IP rate limits on cart and checkout routes,
+  and a `taxError` field on the checkout view: a tax failure no longer
+  returns 500 ([hardening-2.md](hardening-2.md)).

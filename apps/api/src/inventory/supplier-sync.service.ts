@@ -200,7 +200,7 @@ export class SupplierSyncService {
       const { supplier, config, ownedLocations } = await this.profiles.loadForSync(run.supplierId);
       if (!supplier.isActive)
         throw new BadRequestException(`Supplier ${supplier.code} is inactive`);
-      const raw = this.parseCsv(await this.storage.get(run.storageKey), config);
+      const raw = this.parseCsv(await this.readVerified(run), config);
       const { parsed, errors } = parseSupplierRows(raw, config);
 
       const outcome = await this.prisma.$transaction(async (tx) => {
@@ -222,7 +222,8 @@ export class SupplierSyncService {
 
         const ownedIds = [...ownedLocations.values()].map((l) => l.id);
         await tx.$queryRaw`
-          SELECT id FROM inventory_levels WHERE location_id = ANY(${ownedIds}::text[]) FOR UPDATE`;
+          SELECT id FROM inventory_levels WHERE location_id = ANY(${ownedIds}::text[])
+          ORDER BY id FOR UPDATE`;
 
         // Re-diff against the locked rows rather than trusting the preview:
         // stock may have moved since, and the anomaly check must see now.
@@ -387,6 +388,18 @@ export class SupplierSyncService {
           where: { syncRunId, reason: 'SUPPLIER_SYNC' },
           orderBy: { createdAt: 'asc' },
         });
+        // Take every level lock up front in id order, the order reservations and
+        // payments use, so a rollback can't deadlock against a checkout. The
+        // per-row lockOrCreateLevel below then re-locks rows this tx already holds.
+        const touchedLocations = [...new Set(originals.map((o) => o.locationId))];
+        const touchedItems = [...new Set(originals.map((o) => o.inventoryItemId))];
+        if (originals.length > 0) {
+          await tx.$queryRaw`
+            SELECT id FROM inventory_levels
+            WHERE location_id = ANY(${touchedLocations}::text[])
+              AND inventory_item_id = ANY(${touchedItems}::text[])
+            ORDER BY id FOR UPDATE`;
+        }
         const reversed = [];
         for (const original of originals) {
           const level = await lockOrCreateLevel(tx, original.inventoryItemId, original.locationId);
@@ -519,6 +532,21 @@ export class SupplierSyncService {
   // -------------------------------------------------------------------------
   // Internals
   // -------------------------------------------------------------------------
+
+  /**
+   * The stored file, refused unless it is byte-for-byte the one that was
+   * uploaded and previewed: apply must act on what the owner approved.
+   */
+  private async readVerified(run: { storageKey: string; checksum: string }): Promise<Buffer> {
+    const buffer = await this.storage.get(run.storageKey);
+    const actual = createHash('sha256').update(buffer).digest('hex');
+    if (actual !== run.checksum) {
+      throw new BadRequestException(
+        'The stored sync file no longer matches the previewed upload (checksum mismatch)',
+      );
+    }
+    return buffer;
+  }
 
   private async findOrThrow(syncRunId: string) {
     const run = await this.prisma.supplierSyncRun.findUnique({ where: { id: syncRunId } });

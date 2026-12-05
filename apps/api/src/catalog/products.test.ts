@@ -231,6 +231,31 @@ describe('updating products', () => {
     expect(seen[0]!.payload).toMatchObject({ from: 'DRAFT', to: 'ACTIVE' });
   });
 
+  it('a partial update touches only the fields sent (no status reset, categories kept)', async () => {
+    // Regression: updateProductSchema was createProductSchema.partial(), and zod
+    // still applied the create defaults, so PATCH {title} set DRAFT and wiped categories.
+    const slug = `patch-keep-${RUN}-${uniqueSku().toLowerCase()}`;
+    const category = await h.prisma.category.create({
+      data: { name: 'Patch Keep', slug, path: slug },
+    });
+    const created = await http(h.app)
+      .post('/api/v1/products')
+      .set('Cookie', ownerCookie)
+      .send(baseProduct({ status: 'ACTIVE', categoryIds: [category.id] }))
+      .expect(201);
+    expect(created.body.status).toBe('ACTIVE');
+
+    const renamed = await http(h.app)
+      .patch(`/api/v1/products/${created.body.id}`)
+      .set('Cookie', ownerCookie)
+      .send({ title: 'Renamed Only' })
+      .expect(200);
+
+    expect(renamed.body.title).toBe('Renamed Only');
+    expect(renamed.body.status).toBe('ACTIVE');
+    expect(renamed.body.categories).toEqual([{ id: category.id, name: 'Patch Keep' }]);
+  });
+
   it('keeps the handle unique when renamed into a collision', async () => {
     await http(h.app)
       .post('/api/v1/products')
