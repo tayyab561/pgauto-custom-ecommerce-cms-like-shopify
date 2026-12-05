@@ -1,5 +1,6 @@
 import type { Prisma } from '@pgautohub/db';
 import type { Actor } from '@pgautohub/shared';
+import type { CommitResult } from './inventory-reservations';
 
 /**
  * The only code that writes `inventory_levels.on_hand` (the seed aside).
@@ -55,8 +56,10 @@ export interface LevelChange {
   locationId: string;
   locationCode: string;
   toOnHand: number;
-  reason: 'ADJUSTMENT' | 'SUPPLIER_SYNC' | 'SYNC_ROLLBACK';
+  reason: 'ADJUSTMENT' | 'SUPPLIER_SYNC' | 'SYNC_ROLLBACK' | 'SALE';
   syncRunId?: string;
+  /** Required for SALE (a database CHECK holds it), absent otherwise. */
+  orderId?: string;
   reversesEntryId?: string;
   note?: string;
   actor: Actor;
@@ -83,6 +86,7 @@ export async function changeLevel(tx: Tx, change: LevelChange) {
       onHandAfter: change.toOnHand,
       reason: change.reason,
       syncRunId: change.syncRunId ?? null,
+      orderId: change.orderId ?? null,
       reversesEntryId: change.reversesEntryId ?? null,
       note: change.note?.slice(0, 500) ?? null,
       actorType: actor.type,
@@ -90,4 +94,73 @@ export async function changeLevel(tx: Tx, change: LevelChange) {
       actorEmail: actor.type === 'SYSTEM' ? `system:${actor.reason}` : actor.email,
     },
   });
+}
+
+export interface SaleEntry {
+  entryId: string;
+  variantId: string;
+  sku: string;
+  locationCode: string;
+  beforeOnHand: number;
+  afterOnHand: number;
+}
+
+export interface SaleResult {
+  entries: SaleEntry[];
+  /**
+   * Units sold that the level no longer had: a supplier sync lowered on_hand
+   * below what was held. on_hand stops at 0 (as a rollback does) and the
+   * shortfall is reported so the order can be checked with the supplier.
+   */
+  shortfalls: Array<{ variantId: string; sku: string; locationCode: string; units: number }>;
+}
+
+/**
+ * Records a paid order's SALE (M6): on_hand falls by the committed units at
+ * each level, one ledger row per level, carrying the order id. The levels
+ * were locked by commitForOrder in this same transaction, so `stockBefore`
+ * is still the level's on_hand.
+ */
+export async function recordSale(
+  tx: Tx,
+  input: { committed: CommitResult; orderId: string; orderNumber: number; actor: Actor },
+): Promise<SaleResult> {
+  const result: SaleResult = { entries: [], shortfalls: [] };
+  for (const level of input.committed.levels) {
+    const toOnHand = Math.max(0, level.stockBefore - level.units);
+    const short = level.units - (level.stockBefore - toOnHand);
+    if (short > 0) {
+      result.shortfalls.push({
+        variantId: level.variantId,
+        sku: level.sku,
+        locationCode: level.locationCode,
+        units: short,
+      });
+    }
+    // Nothing left to take: no row (a zero delta explains nothing); the
+    // shortfall above is the record.
+    if (toOnHand === level.stockBefore) continue;
+    const entry = await changeLevel(tx, {
+      level: { id: level.levelId, onHand: level.stockBefore },
+      inventoryItemId: level.inventoryItemId,
+      variantId: level.variantId,
+      sku: level.sku,
+      locationId: level.locationId,
+      locationCode: level.locationCode,
+      toOnHand,
+      reason: 'SALE',
+      orderId: input.orderId,
+      note: `Order #${input.orderNumber}${short > 0 ? ` (${short} short)` : ''}`,
+      actor: input.actor,
+    });
+    result.entries.push({
+      entryId: entry.id,
+      variantId: level.variantId,
+      sku: level.sku,
+      locationCode: level.locationCode,
+      beforeOnHand: level.stockBefore,
+      afterOnHand: toOnHand,
+    });
+  }
+  return result;
 }

@@ -17,6 +17,7 @@ export const QUEUE_NAMES = {
   imports: 'imports',
   inventory: 'inventory',
   supplierSync: 'supplier-sync',
+  payments: 'payments',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -31,6 +32,7 @@ export const JOB_NAMES = {
   applySupplierSync: 'supplier-sync.apply',
   rollbackSupplierSync: 'supplier-sync.rollback',
   releaseExpiredReservations: 'inventory.release-expired-reservations',
+  reconcilePayments: 'payments.reconcile',
 } as const;
 
 const id = z.string().min(1).max(64);
@@ -102,6 +104,17 @@ export type RollbackSupplierSyncJob = z.infer<typeof rollbackSupplierSyncJobSche
 export const releaseExpiredReservationsJobSchema = z.object({}).strict();
 export type ReleaseExpiredReservationsJob = z.infer<typeof releaseExpiredReservationsJobSchema>;
 
+/**
+ * Does the gateway calls that must never run inside a webhook transaction or
+ * request (M6): pending refunds, cancelling the payment of an order the sweep
+ * cancelled, and recording paid orders with the tax provider. Runs every
+ * minute and right after a webhook that needs it. Takes nothing: the database
+ * says what is due, and every call carries an idempotency key, so a forged or
+ * repeated job can at worst do what was due anyway.
+ */
+export const reconcilePaymentsJobSchema = z.object({}).strict();
+export type ReconcilePaymentsJob = z.infer<typeof reconcilePaymentsJobSchema>;
+
 export interface JobPayloadMap {
   [JOB_NAMES.generateDerivatives]: GenerateDerivativesJob;
   [JOB_NAMES.cleanupOrphans]: CleanupOrphansJob;
@@ -112,6 +125,7 @@ export interface JobPayloadMap {
   [JOB_NAMES.applySupplierSync]: ApplySupplierSyncJob;
   [JOB_NAMES.rollbackSupplierSync]: RollbackSupplierSyncJob;
   [JOB_NAMES.releaseExpiredReservations]: ReleaseExpiredReservationsJob;
+  [JOB_NAMES.reconcilePayments]: ReconcilePaymentsJob;
 }
 
 export type JobName = keyof JobPayloadMap;
@@ -126,6 +140,7 @@ export const JOB_SCHEMAS: { [K in JobName]: z.ZodType<JobPayloadMap[K]> } = {
   [JOB_NAMES.applySupplierSync]: applySupplierSyncJobSchema,
   [JOB_NAMES.rollbackSupplierSync]: rollbackSupplierSyncJobSchema,
   [JOB_NAMES.releaseExpiredReservations]: releaseExpiredReservationsJobSchema,
+  [JOB_NAMES.reconcilePayments]: reconcilePaymentsJobSchema,
 };
 
 export class InvalidJobPayloadError extends Error {

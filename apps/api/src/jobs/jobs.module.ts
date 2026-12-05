@@ -3,10 +3,11 @@ import { CatalogModule } from '../catalog/catalog.module';
 import { MediaModule } from '../media/media.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { CheckoutModule } from '../checkout/checkout.module';
+import { PaymentsModule } from '../payments/payments.module';
 import { JobDispatcherService } from './job-dispatcher.service';
 
 @Module({
-  imports: [CatalogModule, MediaModule, InventoryModule, CheckoutModule],
+  imports: [CatalogModule, MediaModule, InventoryModule, CheckoutModule, PaymentsModule],
   providers: [JobDispatcherService],
   exports: [JobDispatcherService],
 })

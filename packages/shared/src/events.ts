@@ -44,9 +44,11 @@ export interface DomainEventMap {
     locationCode: string;
     beforeOnHand: number;
     afterOnHand: number;
-    reason: 'adjustment' | 'supplier_sync' | 'sync_rollback';
+    reason: 'adjustment' | 'supplier_sync' | 'sync_rollback' | 'sale';
     ledgerEntryId: string;
     syncRunId?: string;
+    /** M6: the paid order behind a `sale`. */
+    orderId?: string;
   };
   // Emitted by AvailabilityService.refresh for snapshots that actually moved.
   // The M9 feed binds here: it is the "page and feed may now say something
@@ -68,7 +70,7 @@ export interface DomainEventMap {
   'inventory.released': {
     variantIds: string[];
     units: number;
-    reason: 'cart_changed' | 'expired' | 'rereserved' | 'order_cancelled';
+    reason: 'cart_changed' | 'expired' | 'rereserved' | 'order_cancelled' | 'payment_canceled';
     checkoutIds: string[];
   };
   'cart.created': { cartId: string; customerId: string | null };
@@ -89,11 +91,65 @@ export interface DomainEventMap {
     totalMinor: number;
     currency: string;
   };
-  'order.cancelled': { orderId: string; orderNumber: number; reason: 'payment_timeout' };
+  'order.cancelled': {
+    orderId: string;
+    orderNumber: number;
+    reason: 'payment_timeout' | 'payment_canceled';
+  };
+  // M6 — payments. Emitted after the transaction that made them true commits.
+  'payment.created': {
+    paymentId: string;
+    orderId: string;
+    gateway: string;
+    amountMinor: number;
+    currency: string;
+  };
+  'payment.succeeded': {
+    paymentId: string;
+    orderId: string;
+    amountMinor: number;
+    currency: string;
+    /** True when the order had already been cancelled for non-payment. */
+    late: boolean;
+  };
+  /** A card attempt failed; the payment stays open for another attempt. */
+  'payment.failed': { paymentId: string; orderId: string; failureCode: string | null };
+  'payment.voided': { paymentId: string; orderId: string };
+  /** Money arrived that does not match the order: refunded, never shipped. */
+  'payment.amount_mismatch': {
+    paymentId: string;
+    orderId: string;
+    expectedMinor: number;
+    receivedMinor: number;
+    currency: string;
+  };
+  // M7 binds here for the confirmation email and supplier notification.
+  'order.paid': {
+    orderId: string;
+    orderNumber: number;
+    paymentId: string;
+    totalMinor: number;
+    currency: string;
+    late: boolean;
+  };
+  'refund.requested': {
+    refundId: string;
+    orderId: string;
+    paymentId: string;
+    amountMinor: number;
+    currency: string;
+    reason: RefundReason;
+  };
+  'refund.succeeded': { refundId: string; orderId: string; amountMinor: number; currency: string };
+  'refund.failed': { refundId: string; orderId: string; amountMinor: number; currency: string };
+  'tax.recorded': { orderId: string; provider: string; reference: string };
   'shipping_rate.created': { shippingRateId: string; name: string };
   'shipping_rate.updated': { shippingRateId: string; name: string };
   'shipping_rate.deleted': { shippingRateId: string; name: string };
 }
+
+/** Why the system refunded a payment on its own (M6). Staff refunds arrive with M7. */
+export type RefundReason = 'late_payment_out_of_stock' | 'duplicate_payment' | 'amount_mismatch';
 
 export type DomainEventName = keyof DomainEventMap;
 

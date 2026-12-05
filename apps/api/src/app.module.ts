@@ -8,6 +8,7 @@ import { MediaModule } from './media/media.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { JobsModule } from './jobs/jobs.module';
 import { CheckoutModule } from './checkout/checkout.module';
+import { PaymentsModule } from './payments/payments.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { CheckoutModule } from './checkout/checkout.module';
     MediaModule,
     InventoryModule,
     CheckoutModule,
+    PaymentsModule,
     JobsModule,
     HealthModule,
   ],

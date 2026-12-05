@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import { money } from '@pgautohub/shared';
+import type { RedisService } from '../common/redis.service';
+import { StripeTaxCalculator, type StripeTaxApi } from './stripe-tax';
+import type { TaxRequest } from './tax';
+
+/** Stripe Tax mapping and caching against a fake client: no network. */
+
+function fakeStripe() {
+  const calls: { calculations: unknown[]; transactions: unknown[] } = {
+    calculations: [],
+    transactions: [],
+  };
+  const api: StripeTaxApi = {
+    tax: {
+      calculations: {
+        create: (params) => {
+          calls.calculations.push(params);
+          return Promise.resolve({
+            id: `taxcalc_${calls.calculations.length}`,
+            tax_amount_exclusive: 6_895,
+            currency: 'usd',
+          });
+        },
+      },
+      transactions: {
+        createFromCalculation: (params, options) => {
+          calls.transactions.push({ params, options });
+          return Promise.resolve({ id: 'tax_txn_1' });
+        },
+      },
+    },
+  };
+  return { api, calls };
+}
+
+function fakeRedis() {
+  const store = new Map<string, string>();
+  const redis = {
+    client: {
+      get: (key: string) => Promise.resolve(store.get(key) ?? null),
+      set: (key: string, value: string) => {
+        store.set(key, value);
+        return Promise.resolve('OK');
+      },
+    },
+  };
+  // A two-method stand-in for the ioredis client the calculator uses.
+  return { redis: redis as unknown as RedisService, store };
+}
+
+const request: TaxRequest = {
+  currency: 'USD',
+  lines: [{ variantId: 'v1', sku: 'WHL-1', quantity: 4, amount: money(100_000) }],
+  shipping: money(1_500),
+  shipTo: {
+    firstName: 'Pat',
+    lastName: 'Driver',
+    line1: '100 Main St',
+    city: 'Orlando',
+    region: 'FL',
+    postalCode: '32801',
+    countryCode: 'US',
+  },
+};
+
+describe('StripeTaxCalculator', () => {
+  it('sends tax-exclusive minor amounts, shipping separately, and the ship-to address', async () => {
+    const { api, calls } = fakeStripe();
+    const result = await new StripeTaxCalculator(api, fakeRedis().redis).calculate(request);
+    expect(result).toEqual({ tax: money(6_895), provider: 'stripe', reference: 'taxcalc_1' });
+    expect(calls.calculations[0]).toEqual({
+      currency: 'usd',
+      line_items: [
+        { amount: 100_000, quantity: 4, reference: 'WHL-1:v1', tax_behavior: 'exclusive' },
+      ],
+      shipping_cost: { amount: 1_500, tax_behavior: 'exclusive' },
+      customer_details: {
+        address: {
+          line1: '100 Main St',
+          city: 'Orlando',
+          state: 'FL',
+          postal_code: '32801',
+          country: 'US',
+        },
+        address_source: 'shipping',
+      },
+    });
+  });
+
+  it('reuses the cached calculation for the same cart and address, not for a different one', async () => {
+    const { api, calls } = fakeStripe();
+    const calculator = new StripeTaxCalculator(api, fakeRedis().redis);
+    const first = await calculator.calculate(request);
+    const again = await calculator.calculate(request);
+    expect(again).toEqual(first);
+    expect(calls.calculations).toHaveLength(1);
+    await calculator.calculate({ ...request, shipTo: { ...request.shipTo, postalCode: '78701' } });
+    expect(calls.calculations).toHaveLength(2);
+  });
+
+  it('ignores a corrupt cache entry rather than trusting it', async () => {
+    const { api, calls } = fakeStripe();
+    const { redis, store } = fakeRedis();
+    const calculator = new StripeTaxCalculator(api, redis);
+    await calculator.calculate(request);
+    for (const key of store.keys())
+      store.set(key, JSON.stringify({ taxMinor: -5, reference: 'x' }));
+    const result = await calculator.calculate(request);
+    expect(result.tax.amountMinor).toBe(6_895);
+    expect(calls.calculations).toHaveLength(2);
+  });
+
+  it('records a paid order as a transaction, idempotently keyed by the order', async () => {
+    const { api, calls } = fakeStripe();
+    const id = await new StripeTaxCalculator(api, fakeRedis().redis).recordTransaction({
+      reference: 'taxcalc_9',
+      orderId: 'order_9',
+      orderNumber: 1009,
+    });
+    expect(id).toBe('tax_txn_1');
+    expect(calls.transactions[0]).toEqual({
+      params: {
+        calculation: 'taxcalc_9',
+        reference: 'order-1009',
+        metadata: { order_id: 'order_9' },
+      },
+      options: { idempotencyKey: 'tax-transaction:order_9' },
+    });
+  });
+});

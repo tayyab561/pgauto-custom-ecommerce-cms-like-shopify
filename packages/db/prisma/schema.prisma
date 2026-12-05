@@ -562,6 +562,8 @@ enum InventoryLedgerReason {
   ADJUSTMENT
   SUPPLIER_SYNC
   SYNC_ROLLBACK
+  /// M6: a paid order took the units (on_hand and reserved fall together).
+  SALE
 
   @@map("inventory_ledger_reason")
 }
@@ -587,6 +589,8 @@ model InventoryLedgerEntry {
   onHandAfter     Int                   @map("on_hand_after")
   reason          InventoryLedgerReason
   syncRunId       String?               @map("sync_run_id")
+  /// M6: the paid order behind a SALE row (a value, not a FK — see above).
+  orderId         String?               @map("order_id")
   reversesEntryId String?               @map("reverses_entry_id")
   note            String?
   actorType       ActorType             @map("actor_type")
@@ -598,6 +602,7 @@ model InventoryLedgerEntry {
   @@index([inventoryItemId, locationId, createdAt])
   @@index([variantId, createdAt])
   @@index([syncRunId])
+  @@index([orderId])
   @@map("inventory_ledger_entries")
 }
 
@@ -839,7 +844,11 @@ model Order {
   /// Which TaxCalculator priced the tax ('none' in dev/test; Stripe Tax from M6) and its calculation id.
   taxProvider     String?     @map("tax_provider")
   taxReference    String?     @map("tax_reference")
+  /// M6: the provider's committed tax record (Stripe Tax transaction), written after payment.
+  taxTransactionReference String? @map("tax_transaction_reference")
   placedAt        DateTime?   @map("placed_at")
+  /// M6: when the payment webhook moved the order to PAID.
+  paidAt          DateTime?   @map("paid_at")
   createdAt       DateTime    @default(now()) @map("created_at")
   updatedAt       DateTime    @updatedAt @map("updated_at")
 
@@ -907,8 +916,8 @@ model Payment {
   order   Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
   refunds Refund[]
 
+  @@unique([gateway, gatewayPaymentId])
   @@index([orderId])
-  @@index([gateway, gatewayPaymentId])
   @@map("payments")
 }
 
@@ -987,7 +996,33 @@ model Refund {
 
   @@index([orderId])
   @@index([paymentId])
+  @@index([status, createdAt])
   @@map("refunds")
+}
+
+// ---------------------------------------------------------------------------
+// M6 — payments
+// ---------------------------------------------------------------------------
+
+/// One row per gateway webhook event that was acted on (or deliberately
+/// ignored). The unique (gateway, event_id) row is inserted in the SAME
+/// transaction as the event's effect, so a replayed or concurrently
+/// redelivered event finds it and does nothing: exactly-once processing.
+model PaymentWebhookEvent {
+  id               String   @id @default(cuid())
+  gateway          String
+  eventId          String   @map("event_id")
+  type             String
+  gatewayPaymentId String?  @map("gateway_payment_id")
+  orderId          String?  @map("order_id")
+  /// What the event did: paid, late_paid, late_refund, duplicate_refund, amount_mismatch, cancelled, failed_attempt, refund_updated, ignored.
+  outcome          String
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+
+  @@unique([gateway, eventId])
+  @@index([orderId])
+  @@map("payment_webhook_events")
 }
 
 // ---------------------------------------------------------------------------
@@ -1046,6 +1081,8 @@ model InventoryReservation {
   expiresAt        DateTime          @map("expires_at")
   releasedAt       DateTime?         @map("released_at")
   releaseReason    String?           @map("release_reason")
+  /// M6: when payment turned the hold into a SALE.
+  committedAt      DateTime?         @map("committed_at")
   createdAt        DateTime          @default(now()) @map("created_at")
   updatedAt        DateTime          @updatedAt @map("updated_at")
 

@@ -1,4 +1,4 @@
-import { Test } from '@nestjs/testing';
+import { Test, type TestingModuleBuilder } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { randomBytes } from 'node:crypto';
@@ -18,10 +18,18 @@ export interface Harness {
   close: () => Promise<void>;
 }
 
-export async function createHarness(): Promise<Harness> {
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+export async function createHarness(
+  options: {
+    /** Replace providers, e.g. the payment gateway with a fake (no network in tests). */
+    override?: (builder: TestingModuleBuilder) => TestingModuleBuilder;
+  } = {},
+): Promise<Harness> {
+  let builder = Test.createTestingModule({ imports: [AppModule] });
+  if (options.override) builder = options.override(builder);
+  const moduleRef = await builder.compile();
 
-  const app = moduleRef.createNestApplication();
+  // rawBody as in main.ts: webhook signatures are verified over the raw bytes.
+  const app = moduleRef.createNestApplication({ rawBody: true });
   configureApp(app);
   await app.init();
 
@@ -54,6 +62,7 @@ export async function resetTestRedis(redis: RedisService): Promise<void> {
     'ratelimit:*',
     'totp_challenge:*',
     'totp_used:*',
+    'taxcalc:*',
   ]) {
     const keys = await redis.client.keys(pattern);
     if (keys.length > 0) await redis.client.del(...keys);

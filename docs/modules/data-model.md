@@ -4,7 +4,7 @@ Status: complete. Schema lives in
 [packages/db/prisma/schema.prisma](../../packages/db/prisma/schema.prisma);
 migrations in `packages/db/prisma/migrations/`.
 
-41 tables. Four of them came with M4 (see [inventory.md](inventory.md)) and three with M5 (see [cart-checkout.md](cart-checkout.md)). Every rule in this document is enforced by
+42 tables. Four of them came with M4 (see [inventory.md](inventory.md)), three with M5 (see [cart-checkout.md](cart-checkout.md)) and one with M6 (see [payments.md](payments.md)). Every rule in this document is enforced by
 [`src/schema.test.ts`](../../packages/db/src/schema.test.ts), which introspects
 the real Postgres schema rather than the Prisma file — a future migration that
 breaks a convention fails the suite.
@@ -68,6 +68,8 @@ erDiagram
     order_lines ||--o{ shipment_lines : ""
     orders ||--o{ refunds : "refunded by"
     payments ||--o{ refunds : "reverses"
+    payments ||..o{ payment_webhook_events : "reported by (values, no FK)"
+    orders ||..o{ inventory_ledger_entries : "sold by SALE rows (value, no FK)"
 
     products {
         string id PK
@@ -98,8 +100,9 @@ erDiagram
         string sku "snapshot"
         int delta
         int on_hand_after
-        enum reason "OPENING ADJUSTMENT SUPPLIER_SYNC SYNC_ROLLBACK"
+        enum reason "OPENING ADJUSTMENT SUPPLIER_SYNC SYNC_ROLLBACK SALE"
         string sync_run_id "value, no FK"
+        string order_id "value, no FK; SALE rows only"
         string reverses_entry_id
         string actor_email "snapshot"
     }
@@ -151,7 +154,27 @@ erDiagram
         string idempotency_key UK "checkout id + client key"
         json shipping_address "snapshot"
         string shipping_method "rate name snapshot"
-        string tax_provider "none until M6 (Stripe Tax)"
+        string tax_provider "stripe or none (dev/test)"
+        string tax_reference "Stripe Tax calculation"
+        string tax_transaction_reference "Stripe Tax transaction, after payment"
+        datetime paid_at "set when PAID"
+    }
+    payments {
+        string id PK
+        string order_id FK
+        string gateway "stripe"
+        string gateway_payment_id "UK with gateway"
+        enum status
+        int amount_minor "order total, server-side"
+    }
+    payment_webhook_events {
+        string id PK
+        string gateway
+        string event_id "UK with gateway: exactly-once key"
+        string type
+        string gateway_payment_id "value, no FK"
+        string order_id "value, no FK"
+        string outcome
     }
     checkouts {
         string id PK
@@ -171,6 +194,7 @@ erDiagram
         int quantity
         enum status "ACTIVE RELEASED COMMITTED"
         datetime expires_at
+        datetime committed_at "M6: payment"
     }
     shipping_rates {
         string id PK
@@ -278,6 +302,11 @@ the single writer and the sum). Reservations are operational, not
 accounting: unlike the ledger they have foreign keys and cascade with their
 level, variant or checkout.
 
+Payment (M6) **commits** an order's reservations: in one transaction they
+become `COMMITTED` (with `committed_at`; a CHECK ties the two), `reserved`
+falls in `inventory-reservations.ts`, and `on_hand` falls by the same units
+through a `SALE` ledger row written by `inventory-ledger.ts`.
+
 `products.min_order_quantity` / `order_quantity_step` (wheels 4 / 4) are
 copied into `variant_availability` by the refresh job, so the page, the feed
 and the cart read the quantity rule from the same row as the price.
@@ -290,7 +319,19 @@ outlive a deleted variant, and a catalog cascade must never run into the
 table's append-only trigger. Triggers reject `UPDATE`, `DELETE` and
 `TRUNCATE`; another trigger rejects a sync run's row at a location its
 supplier doesn't own. `on_hand` is always the sum of a level's deltas (the
-seed writes an `OPENING` row per level).
+seed writes an `OPENING` row per level). A `SALE` row (M6) carries the paid
+order's id in `order_id`, and a CHECK makes `order_id` present exactly on
+`SALE` rows.
+
+### Webhook events are the exactly-once key (M6)
+
+`payment_webhook_events` has one row per gateway event that was processed,
+unique on `(gateway, event_id)`, inserted in the same transaction as the
+event's effect. A redelivered event finds its row and changes nothing. Like
+the ledger it stores ids as values, no FKs: it is a record of what the
+provider said, and must survive whatever happens to the order.
+`payments (gateway, gateway_payment_id)` is unique too, so one PaymentIntent
+can never be two payment rows.
 
 ### Order data is snapshotted, not joined
 
@@ -395,10 +436,14 @@ room for self-fulfillment later without a migration.
 | `order_lines`               | `(order_id)`                                   | order detail                                      |
 | `order_lines`               | `(variant_id)`                                 | product sales reporting                           |
 | `payments`                  | `(order_id)`                                   | order payment history                             |
-| `payments`                  | `(gateway, gateway_payment_id)`                | Stripe webhook → payment lookup                   |
+| `payments`                  | `(gateway, gateway_payment_id)` unique         | Stripe webhook → payment lookup                   |
+| `payment_webhook_events`    | `(gateway, event_id)` unique                   | exactly-once webhook processing                   |
+| `payment_webhook_events`    | `(order_id)`                                   | an order's webhook history                        |
+| `inventory_ledger_entries`  | `(order_id)`                                   | an order's SALE rows                              |
 | `shipments`                 | `(order_id)`, `(supplier_id)`, `(location_id)` | fulfillment queues per supplier                   |
 | `shipment_lines`            | `(order_line_id)`                              | fulfilled-quantity rollup                         |
 | `refunds`                   | `(order_id)`, `(payment_id)`                   | refund history                                    |
+| `refunds`                   | `(status, created_at)`                         | reconcile job: pending refunds to send            |
 
 A test asserts that **every** foreign key in the database is the leading column
 of some index, so this table cannot silently fall out of date.

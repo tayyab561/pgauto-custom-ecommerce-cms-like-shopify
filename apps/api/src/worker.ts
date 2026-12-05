@@ -13,7 +13,8 @@ import { QueueService } from './common/queue.service';
  *
  * Runs the work that must never occupy a web request — image derivative
  * generation, CSV import analysis/apply, supplier sync (dry run, apply,
- * rollback), availability refresh, reservation expiry, and scheduled cleanup. It boots the
+ * rollback), availability refresh, reservation expiry, payment reconcile
+ * (refunds, voids, tax records), and scheduled cleanup. It boots the
  * full Nest application context so jobs use exactly the same services,
  * permission checks, and audit trail as HTTP callers. Payload validation and
  * actor resolution live in JobDispatcherService.
@@ -39,6 +40,7 @@ async function bootstrap(): Promise<void> {
     QUEUE_NAMES.imports,
     QUEUE_NAMES.inventory,
     QUEUE_NAMES.supplierSync,
+    QUEUE_NAMES.payments,
   ].map(
     (queueName) =>
       new Worker(queueName, async (job) => dispatcher.dispatch(job.name, job.data), options),
@@ -85,6 +87,17 @@ async function bootstrap(): Promise<void> {
     'release-expired-reservations',
     { pattern: '* * * * *' },
     JOB_NAMES.releaseExpiredReservations,
+    {},
+  );
+
+  // Payments reconcile (M6): sends pending refunds, voids the payments of
+  // orders the sweep cancelled, records paid orders with Stripe Tax. Also
+  // queued right after a webhook that needs it; this is the catch-up.
+  await queues.schedule(
+    QUEUE_NAMES.payments,
+    'payments-reconcile',
+    { pattern: '* * * * *' },
+    JOB_NAMES.reconcilePayments,
     {},
   );
 

@@ -68,6 +68,7 @@ describe('schema conventions', () => {
         'media_derivatives',
         'order_lines',
         'orders',
+        'payment_webhook_events',
         'payments',
         'product_categories',
         'product_images',

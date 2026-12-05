@@ -5,7 +5,7 @@ import { CartService } from './cart.service';
 import { CheckoutService } from './checkout.service';
 import { ShippingRatesService } from './shipping-rates.service';
 import { ShopperGuard } from './shopper';
-import { taxCalculatorProvider } from './tax';
+import { TAX_CALCULATOR, taxCalculatorProvider } from './tax';
 import {
   AdminCartsController,
   CartsController,
@@ -28,6 +28,6 @@ import {
     ShopperGuard,
     taxCalculatorProvider,
   ],
-  exports: [CartService, CheckoutService, ShippingRatesService],
+  exports: [CartService, CheckoutService, ShippingRatesService, TAX_CALCULATOR],
 })
 export class CheckoutModule {}

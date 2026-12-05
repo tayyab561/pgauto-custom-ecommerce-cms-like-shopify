@@ -184,9 +184,9 @@ hot paths" is about catalog-wide rules on browse paths; this is neither.
 
 ## Tax: the seam, not the calculation
 
-ADR 0002 says Stripe Tax, bought not built. A Stripe Tax calculation is
-referenced when the PaymentIntent is created, so the calculator lands with
-payments in **M6**. M5 ships:
+ADR 0002 says Stripe Tax, bought not built. The calculator landed with
+payments in **M6** (`TAX_PROVIDER=stripe`, see
+[payments.md](payments.md#tax-stripe-tax)). M5 ships:
 
 - `TaxCalculator` (`calculate({currency, lines, shipping, shipTo}) →
 {tax, provider, reference}`), called outside transactions;
@@ -290,12 +290,10 @@ Sending the last request again returns the same order with 200.
 
 ## Known gaps, deliberately deferred
 
-- **Tax is zero until M6** (`TAX_PROVIDER=none`, refused in production).
-- **Payment and commit are M6.** A `PENDING` order holds its stock as
-  reservations; payment success must turn them into a ledger `SALE` entry
-  (decrementing `on_hand` and `reserved` together) — `COMMITTED` exists in
-  `reservation_status` for that. A payment arriving after the 60-minute
-  window finds the order `CANCELLED`; M6 must refund or re-reserve.
+- ~~Tax is zero until M6~~ — done in M6: Stripe Tax ([payments.md](payments.md)).
+- ~~Payment and commit are M6~~ — done in M6: the webhook commits the
+  reservations as a `SALE` (`on_hand` and `reserved` together); a late
+  payment re-reserves, else refunds ([payments.md](payments.md#late-payment-decision)).
 - **Discount codes** (ADR 0002: basic codes in v1) are not in M5;
   `orders.discount_minor` stays 0. Needs a home — M6 or M7.
 - **No customer order history / order-status page** — M7.

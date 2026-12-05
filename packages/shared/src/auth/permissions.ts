@@ -20,6 +20,9 @@ export const PERMISSIONS = [
   'order:write',
   'order:fulfill',
   'order:refund',
+  // M6: payment records (gateway ids, amounts, refunds, webhook outcomes).
+  // Financial data a warehouse role has no need for.
+  'payment:read',
   'customer:read',
   'customer:write',
   'discount:read',
@@ -56,6 +59,7 @@ const ROLE_PERMISSIONS: Record<AdminRole, readonly Permission[]> = {
     'order:write',
     'order:fulfill',
     'order:refund',
+    'payment:read',
     'customer:read',
     'customer:write',
     'discount:read',
@@ -74,6 +78,7 @@ const ROLE_PERMISSIONS: Record<AdminRole, readonly Permission[]> = {
     'supplier:read',
     'order:read',
     'order:write',
+    'payment:read',
     'customer:read',
     'discount:read',
     'feed:read',

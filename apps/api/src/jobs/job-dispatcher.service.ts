@@ -6,6 +6,7 @@ import { JobActorService } from '../common/job-actor.service';
 import { AvailabilityService } from '../inventory/availability.service';
 import { SupplierSyncService } from '../inventory/supplier-sync.service';
 import { CheckoutService } from '../checkout/checkout.service';
+import { PaymentsService } from '../payments/payments.service';
 
 /**
  * Routes a queued job to the service that does the work.
@@ -23,6 +24,7 @@ export class JobDispatcherService {
     private readonly availability: AvailabilityService,
     private readonly supplierSync: SupplierSyncService,
     private readonly checkouts: CheckoutService,
+    private readonly payments: PaymentsService,
   ) {}
 
   async dispatch(jobName: string, data: unknown): Promise<unknown> {
@@ -94,6 +96,10 @@ export class JobDispatcherService {
       case JOB_NAMES.releaseExpiredReservations: {
         parseJobPayload(jobName, data);
         return this.checkouts.expireReservations();
+      }
+      case JOB_NAMES.reconcilePayments: {
+        parseJobPayload(jobName, data);
+        return this.payments.reconcile();
       }
     }
   }

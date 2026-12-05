@@ -33,6 +33,9 @@ describe('RBAC matrix', () => {
     expect(roleHasPermission('STAFF', 'supplier:sync')).toBe(false);
     expect(roleHasPermission('STAFF', 'inventory:write')).toBe(false);
     expect(roleHasPermission('STAFF', 'feed:publish')).toBe(false);
+    // Staff may see payments (customer service) but never refund them.
+    expect(roleHasPermission('STAFF', 'payment:read')).toBe(true);
+    expect(roleHasPermission('FULFILLMENT', 'payment:read')).toBe(false);
   });
 
   it('limits fulfillment to reading and shipping orders', () => {

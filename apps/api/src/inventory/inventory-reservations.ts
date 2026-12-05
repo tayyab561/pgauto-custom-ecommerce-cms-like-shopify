@@ -4,7 +4,10 @@ import { Prisma } from '@pgautohub/db';
  * The only code that writes `inventory_levels.reserved` (M5).
  *
  * A reservation holds units at one level for one checkout and, once the
- * order is placed, for that order until payment (M6) or expiry. The level's
+ * order is placed, for that order until payment (M6) or expiry. Payment
+ * COMMITS it (commitForOrder): `reserved` falls here and `on_hand` falls by
+ * the same units through a SALE row in inventory-ledger.ts, in the caller's
+ * one transaction, under the level locks taken here. The level's
  * `reserved` is always Σ quantity of its ACTIVE reservations: every function
  * here changes both in the same transaction, under row locks.
  *
@@ -26,7 +29,8 @@ import { Prisma } from '@pgautohub/db';
 
 type Tx = Prisma.TransactionClient;
 
-export type ReleaseReason = 'cart_changed' | 'expired' | 'rereserved' | 'order_cancelled';
+export type ReleaseReason =
+  'cart_changed' | 'expired' | 'rereserved' | 'order_cancelled' | 'payment_canceled';
 
 export interface ReservationRequest {
   variantId: string;
@@ -48,7 +52,10 @@ export class InsufficientStockError extends Error {
 
 interface LockedLevelRow {
   id: string;
+  inventory_item_id: string;
   variant_id: string;
+  sku: string;
+  location_id: string;
   location_code: string;
   location_active: boolean;
   on_hand: number;
@@ -76,10 +83,11 @@ async function lockLevels(
   }
   if (conditions.length === 0) return new Map();
   const rows = await tx.$queryRaw<LockedLevelRow[]>`
-    SELECT l.id, ii.variant_id, loc.code AS location_code, loc.is_active AS location_active,
-           l.on_hand, l.reserved
+    SELECT l.id, l.inventory_item_id, ii.variant_id, v.sku, l.location_id,
+           loc.code AS location_code, loc.is_active AS location_active, l.on_hand, l.reserved
     FROM inventory_levels l
     JOIN inventory_items ii ON ii.id = l.inventory_item_id
+    JOIN variants v ON v.id = ii.variant_id
     JOIN locations loc ON loc.id = l.location_id
     WHERE ${Prisma.join(conditions, ' OR ')}
     ORDER BY l.id
@@ -347,4 +355,79 @@ export async function attachToOrder(
     data: { orderId: input.orderId, expiresAt: input.expiresAt },
   });
   return result.count;
+}
+
+/** Units of one level committed to a paid order, with what the ledger needs to record the sale. */
+export interface CommittedLevel {
+  levelId: string;
+  inventoryItemId: string;
+  variantId: string;
+  sku: string;
+  locationId: string;
+  locationCode: string;
+  /** The level's stock under the lock, before the sale. */
+  stockBefore: number;
+  units: number;
+}
+
+export interface CommitResult {
+  reservationIds: string[];
+  variantIds: string[];
+  units: number;
+  levels: CommittedLevel[];
+}
+
+/**
+ * Payment arrived (M6): turns the order's ACTIVE reservations into COMMITTED
+ * ones and gives their units back from `reserved`. The levels stay locked for
+ * the rest of the caller's transaction, which must then record the SALE in
+ * inventory-ledger.ts (recordSale) so on_hand falls by the same units before
+ * anything else can see the level. Together: available stock is unchanged by
+ * a payment — the units were already unavailable while held.
+ *
+ * Locks reservations, then levels in one id-ordered statement, as every
+ * other function here does.
+ */
+export async function commitForOrder(tx: Tx, orderId: string): Promise<CommitResult> {
+  const rows = await tx.$queryRaw<ActiveReservationRow[]>`
+    SELECT id, checkout_id, order_id, inventory_level_id, variant_id, quantity
+    FROM inventory_reservations
+    WHERE order_id = ${orderId} AND status = 'ACTIVE'
+    ORDER BY id
+    FOR UPDATE`;
+  if (rows.length === 0) return { reservationIds: [], variantIds: [], units: 0, levels: [] };
+
+  const levels = await lockLevels(tx, {
+    levelIds: [...new Set(rows.map((r) => r.inventory_level_id))],
+    variantIds: [],
+  });
+  const stockBefore = new Map([...levels.values()].map((l) => [l.id, l.on_hand]));
+  await giveBack(tx, rows, levels);
+  await tx.inventoryReservation.updateMany({
+    where: { id: { in: rows.map((r) => r.id) } },
+    data: { status: 'COMMITTED', committedAt: new Date() },
+  });
+
+  const perLevel = new Map<string, number>();
+  for (const r of rows) {
+    perLevel.set(r.inventory_level_id, (perLevel.get(r.inventory_level_id) ?? 0) + r.quantity);
+  }
+  return {
+    reservationIds: rows.map((r) => r.id),
+    variantIds: [...new Set(rows.map((r) => r.variant_id))],
+    units: rows.reduce((sum, r) => sum + r.quantity, 0),
+    levels: [...perLevel].map(([levelId, units]) => {
+      const level = levels.get(levelId)!;
+      return {
+        levelId,
+        inventoryItemId: level.inventory_item_id,
+        variantId: level.variant_id,
+        sku: level.sku,
+        locationId: level.location_id,
+        locationCode: level.location_code,
+        stockBefore: stockBefore.get(levelId)!,
+        units,
+      };
+    }),
+  };
 }
