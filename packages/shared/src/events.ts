@@ -1,3 +1,5 @@
+import type { StaffRefundReason } from './schemas/orders';
+
 /**
  * Domain events (CLAUDE.md: every service-layer write emits one).
  * Past tense, dot-namespaced. The payload types are the contract that later
@@ -44,10 +46,10 @@ export interface DomainEventMap {
     locationCode: string;
     beforeOnHand: number;
     afterOnHand: number;
-    reason: 'adjustment' | 'supplier_sync' | 'sync_rollback' | 'sale';
+    reason: 'adjustment' | 'supplier_sync' | 'sync_rollback' | 'sale' | 'restock';
     ledgerEntryId: string;
     syncRunId?: string;
-    /** M6: the paid order behind a `sale`. */
+    /** M6: the paid order behind a `sale` (M7: or a `restock`). */
     orderId?: string;
   };
   // Emitted by AvailabilityService.refresh for snapshots that actually moved.
@@ -94,7 +96,8 @@ export interface DomainEventMap {
   'order.cancelled': {
     orderId: string;
     orderNumber: number;
-    reason: 'payment_timeout' | 'payment_canceled';
+    /** M7: `staff` — a paid order cancelled before it shipped, refunded and restocked. */
+    reason: 'payment_timeout' | 'payment_canceled' | 'staff';
   };
   // M6 — payments. Emitted after the transaction that made them true commits.
   'payment.created': {
@@ -139,17 +142,74 @@ export interface DomainEventMap {
     amountMinor: number;
     currency: string;
     reason: RefundReason;
+    /** M7: who asked — the system (M6), staff, or the gateway's dashboard. */
+    kind: 'SYSTEM' | 'STAFF' | 'DASHBOARD';
   };
   'refund.succeeded': { refundId: string; orderId: string; amountMinor: number; currency: string };
   'refund.failed': { refundId: string; orderId: string; amountMinor: number; currency: string };
   'tax.recorded': { orderId: string; provider: string; reference: string };
+  // M7 — orders, fulfillment, refunds, disputes, discounts, email.
+  /** A refund's taxed amount was reversed with the tax provider. */
+  'tax.reversed': { orderId: string; refundId: string; provider: string; reference: string };
+  'order.status_changed': { orderId: string; orderNumber: number; from: string; to: string };
+  'shipment.created': {
+    shipmentId: string;
+    orderId: string;
+    supplierId: string | null;
+    locationId: string | null;
+    units: number;
+    /** `payment`: one per warehouse when the order was paid; `staff`: created by hand. */
+    source: 'payment' | 'staff';
+  };
+  'shipment.shipped': {
+    shipmentId: string;
+    orderId: string;
+    carrier: string;
+    trackingNumber: string;
+  };
+  'shipment.delivered': { shipmentId: string; orderId: string };
+  'shipment.cancelled': { shipmentId: string; orderId: string };
+  'dispute.opened': {
+    disputeId: string;
+    orderId: string;
+    paymentId: string;
+    amountMinor: number;
+    currency: string;
+    reason: string | null;
+  };
+  'dispute.updated': { disputeId: string; orderId: string; status: string };
+  'dispute.closed': { disputeId: string; orderId: string; status: string };
+  'discount_code.created': { discountCodeId: string; code: string };
+  'discount_code.updated': { discountCodeId: string; code: string; changed: string[] };
+  'discount.redeemed': {
+    discountCodeId: string;
+    code: string;
+    orderId: string;
+    amountMinor: number;
+    currency: string;
+  };
+  'email.queued': { emailId: string; kind: string; orderId: string | null };
+  'email.sent': { emailId: string; kind: string };
+  'email.failed': { emailId: string; kind: string; attempts: number; final: boolean };
+  'customer.password_reset_requested': { customerId: string };
+  'customer.password_reset': { customerId: string };
+  'customer.verification_requested': { customerId: string };
+  'customer.email_verified': { customerId: string };
   'shipping_rate.created': { shippingRateId: string; name: string };
   'shipping_rate.updated': { shippingRateId: string; name: string };
   'shipping_rate.deleted': { shippingRateId: string; name: string };
 }
 
-/** Why the system refunded a payment on its own (M6). Staff refunds arrive with M7. */
-export type RefundReason = 'late_payment_out_of_stock' | 'duplicate_payment' | 'amount_mismatch';
+/**
+ * Why a refund was made: the system's own reasons (M6), a staff reason (M7),
+ * or `dashboard` for one made in the gateway's dashboard and mirrored here.
+ */
+export type RefundReason =
+  | 'late_payment_out_of_stock'
+  | 'duplicate_payment'
+  | 'amount_mismatch'
+  | StaffRefundReason
+  | 'dashboard';
 
 export type DomainEventName = keyof DomainEventMap;
 

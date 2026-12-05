@@ -9,17 +9,23 @@ import { InventoryModule } from './inventory/inventory.module';
 import { JobsModule } from './jobs/jobs.module';
 import { CheckoutModule } from './checkout/checkout.module';
 import { PaymentsModule } from './payments/payments.module';
+import { EmailModule } from './email/email.module';
+import { DiscountsModule } from './discounts/discounts.module';
+import { OrdersModule } from './orders/orders.module';
 
 @Module({
   imports: [
     InfraModule,
     AuditModule,
+    EmailModule,
     AuthModule,
     CatalogModule,
     MediaModule,
     InventoryModule,
     CheckoutModule,
     PaymentsModule,
+    DiscountsModule,
+    OrdersModule,
     JobsModule,
     HealthModule,
   ],

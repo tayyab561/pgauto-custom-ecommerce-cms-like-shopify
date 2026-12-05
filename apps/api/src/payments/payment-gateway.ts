@@ -79,6 +79,19 @@ export type GatewayEvent =
       refundId: string | null;
       gatewayPaymentId: string | null;
       status: GatewayRefundStatus;
+      /** M7: the refund's amount, so one made in the provider's dashboard can be recorded. */
+      amount: Money | null;
+    })
+  | (EventBase & {
+      /** M7: a chargeback was opened, changed or closed. */
+      kind: 'dispute_updated';
+      gatewayDisputeId: string;
+      gatewayPaymentId: string | null;
+      amount: Money;
+      reason: string | null;
+      /** The provider's status word (needs_response, under_review, won, lost, …). */
+      status: string;
+      closed: boolean;
     })
   | (EventBase & { kind: 'ignored' });
 

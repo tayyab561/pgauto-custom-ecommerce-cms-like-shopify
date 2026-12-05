@@ -281,8 +281,14 @@ is a 400.
   repricing > 50% must be split into smaller files or entered by adjustment.
   If that becomes routine toil, the answer is a reviewed, owner-only,
   audited acknowledgement — a deliberate decision, not a quiet setting.
-- **Halt alerts are an event and a log warning.** Email arrives with Resend
-  in M7.
+- ~~Halt alerts are an event and a log warning~~ — M7 also emails
+  `STORE_ALERT_EMAIL` (see [orders.md](orders.md#email)). The alert follows
+  the committed event, so a crash between the two can lose one email; the run
+  is still visible in the admin.
+- **M7 added a `RESTOCK` ledger reason**: a staff cancellation puts the units
+  of its cancelled shipments back, never more than the order's `SALE` rows
+  took at that warehouse. Like `SALE`, a `RESTOCK` row must name its order
+  (CHECK `inventory_ledger_entries_order_rows_have_order`).
 - **Upload only; no scheduled pull.** ADR 0002 defers SFTP/URL pull to v2.
   The v1 exit criterion ("both suppliers syncing daily with zero manual
   spreadsheet work") will need at least a scheduled URL fetch before launch.

@@ -4,7 +4,7 @@ Status: complete. Schema lives in
 [packages/db/prisma/schema.prisma](../../packages/db/prisma/schema.prisma);
 migrations in `packages/db/prisma/migrations/`.
 
-42 tables. Four of them came with M4 (see [inventory.md](inventory.md)), three with M5 (see [cart-checkout.md](cart-checkout.md)) and one with M6 (see [payments.md](payments.md)). Every rule in this document is enforced by
+47 tables. Four of them came with M4 (see [inventory.md](inventory.md)), three with M5 (see [cart-checkout.md](cart-checkout.md)), one with M6 (see [payments.md](payments.md)) and five with M7 (`discount_codes`, `discount_redemptions`, `payment_disputes`, `email_outbox`, `customer_tokens`; see [orders.md](orders.md)). Every rule in this document is enforced by
 [`src/schema.test.ts`](../../packages/db/src/schema.test.ts), which introspects
 the real Postgres schema rather than the Prisma file — a future migration that
 breaks a convention fails the suite.
@@ -69,6 +69,13 @@ erDiagram
     orders ||--o{ refunds : "refunded by"
     payments ||--o{ refunds : "reverses"
     payments ||..o{ payment_webhook_events : "reported by (values, no FK)"
+    payments ||--o{ payment_disputes : "disputed by"
+    orders ||--o{ payment_disputes : "has"
+    discount_codes ||--o{ discount_redemptions : "redeemed as"
+    orders ||--o| discount_redemptions : "used"
+    discount_codes |o--o{ checkouts : "applied to"
+    orders |o--o{ email_outbox : "emails"
+    customers ||--o{ customer_tokens : "issued"
     orders ||..o{ inventory_ledger_entries : "sold by SALE rows (value, no FK)"
 
     products {
@@ -166,6 +173,39 @@ erDiagram
         string gateway_payment_id "UK with gateway"
         enum status
         int amount_minor "order total, server-side"
+    }
+    payment_disputes {
+        string id PK
+        string gateway_dispute_id UK
+        string status "gateway word: needs_response, won, lost"
+        int amount_minor
+        datetime closed_at
+    }
+    discount_codes {
+        string id PK
+        string code UK "upper case"
+        enum kind "PERCENTAGE (bps) or FIXED"
+        int value
+        int usage_limit "null = unlimited"
+    }
+    discount_redemptions {
+        string id PK
+        string order_id UK
+        int amount_minor
+    }
+    email_outbox {
+        string id PK
+        string dedupe_key UK "also the provider idempotency key"
+        enum status "PENDING SENT FAILED"
+        int attempts
+        boolean sensitive "bodies erased once sent"
+    }
+    customer_tokens {
+        string id PK
+        enum purpose "PASSWORD_RESET or EMAIL_VERIFICATION"
+        string token_hash UK "SHA-256 only"
+        datetime expires_at
+        datetime used_at "single use"
     }
     payment_webhook_events {
         string id PK

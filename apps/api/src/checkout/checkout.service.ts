@@ -10,14 +10,21 @@ import {
 import { Prisma } from '@pgautohub/db';
 import {
   CHECKOUT_RESERVATION_MINUTES,
+  MIN_CHARGE_MINOR,
   ORDER_PAYMENT_WINDOW_MINUTES,
+  type DiscountProblem,
   type Money,
   type PlaceOrderInput,
   type ShippingOption,
   type UpdateCheckoutInput,
   type UsAddress,
+  allocate,
+  discountAmount,
+  discountProblem,
+  money,
   orderTotals,
   shippingOptions,
+  subtract,
   usAddressSchema,
 } from '@pgautohub/shared';
 import { PrismaService } from '../common/prisma.service';
@@ -41,6 +48,7 @@ import {
 } from './cart-pricing';
 import { CartService } from './cart.service';
 import { ShippingRatesService } from './shipping-rates.service';
+import { type DiscountCodeRow, DiscountsService, toRule } from '../discounts/discounts.service';
 import {
   TAX_CALCULATOR,
   TaxAddressError,
@@ -62,6 +70,7 @@ const checkoutSelect = {
   shippingAddress: true,
   billingAddress: true,
   shippingRateId: true,
+  discountCodeId: true,
   orderId: true,
   cart: { select: { id: true, token: true, customerId: true, currency: true } },
 } satisfies Prisma.CheckoutSelect;
@@ -80,6 +89,10 @@ interface Quote {
    * it; placing an order is refused until it clears.
    */
   taxError: 'TAX_ADDRESS_INVALID' | 'TAX_UNAVAILABLE' | null;
+  /** M7: the applied code and what it takes off the merchandise, when it is valid now. */
+  discount: { codeId: string; code: string; amount: Money } | null;
+  /** M7: why the applied code doesn't apply right now (expired, used up, below its minimum…). */
+  discountError: DiscountProblem | null;
   total: Money | null;
   /** Identifies the inputs of this quote; re-checked under lock before an order is written. */
   fingerprint: string;
@@ -116,6 +129,7 @@ export class CheckoutService {
     private readonly availability: AvailabilityService,
     private readonly shippingRates: ShippingRatesService,
     @Inject(TAX_CALCULATOR) private readonly tax: TaxCalculator,
+    private readonly discounts: DiscountsService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -189,6 +203,32 @@ export class CheckoutService {
       data.shippingRate = input.shippingRateId
         ? { connect: { id: input.shippingRateId } }
         : { disconnect: true };
+    }
+    if (input.discountCode !== undefined) {
+      if (input.discountCode === null) {
+        data.discountCode = { disconnect: true };
+      } else {
+        // Checked against the cart as it stands; re-checked on every quote
+        // and under the code's lock when the order is placed.
+        const row = await this.discounts.findByCode(this.prisma, input.discountCode);
+        const priced = await this.price(this.prisma, current);
+        const problem = row
+          ? discountProblem(toRule(row), {
+              subtotal: priced.subtotal,
+              now: new Date(),
+              usedCount: await this.discounts.usedCount(this.prisma, row.id),
+            })
+          : { code: 'INACTIVE' as const, message: 'This code is not valid' };
+        if (!row || problem) {
+          throw new UnprocessableEntityException({
+            statusCode: 422,
+            code: 'DISCOUNT_INVALID',
+            reason: problem!.code,
+            message: problem!.message,
+          });
+        }
+        data.discountCode = { connect: { id: row.id } };
+      }
     }
 
     const checkout = await this.prisma.$transaction(async (tx) => {
@@ -272,14 +312,38 @@ export class CheckoutService {
         const rules = await this.shippingRates.activeRules(tx);
         const options = shippingOptions(rules, priced);
         const shipping = options.find((o) => o.rateId === locked.shippingRateId) ?? null;
-        if (fingerprint(priced, shipping) !== quote.fingerprint) {
+        if (fingerprint(priced, shipping, quote.discount) !== quote.fingerprint) {
           throw conflict('CART_CHANGED', 'Your cart changed. Review your order.');
         }
 
         reserve = await this.reserve(tx, checkout.id, priced);
 
+        // M7: the code is re-checked under its row lock, so a usage limit
+        // can't be overrun by checkouts placing at the same moment, and its
+        // amount must still be the one the shopper saw.
+        let discount: Money = money(0, checkout.cart.currency);
+        let lockedCode: DiscountCodeRow | null = null;
+        if (quote.discount) {
+          lockedCode = await this.discounts.lock(tx, quote.discount.codeId);
+          const problem = lockedCode
+            ? discountProblem(toRule(lockedCode), {
+                subtotal: priced.subtotal,
+                now: new Date(),
+                usedCount: await this.discounts.usedCount(tx, lockedCode.id),
+              })
+            : { code: 'INACTIVE' as const, message: 'This code is not valid' };
+          if (!lockedCode || problem) {
+            throw conflict('DISCOUNT_INVALID', problem!.message, { reason: problem!.code });
+          }
+          discount = discountAmount(toRule(lockedCode), priced.subtotal);
+          if (discount.amountMinor !== quote.discount.amount.amountMinor) {
+            throw conflict('TOTAL_CHANGED', 'The total has changed. Review your order.');
+          }
+        }
+
         const totals = orderTotals({
           lineTotals: priced.lines.map((l) => l.lineTotal),
+          discount,
           shipping: shipping!.amount,
           tax: quote.tax!.tax,
           currency: checkout.cart.currency,
@@ -291,6 +355,8 @@ export class CheckoutService {
             status: 'PENDING',
             currency: checkout.cart.currency,
             subtotalMinor: totals.subtotal.amountMinor,
+            discountMinor: totals.discount.amountMinor,
+            discountCode: totals.discount.amountMinor > 0 ? lockedCode!.code : null,
             shippingMinor: totals.shipping.amountMinor,
             taxMinor: totals.tax.amountMinor,
             totalMinor: totals.total.amountMinor,
@@ -316,6 +382,16 @@ export class CheckoutService {
           },
           select: { id: true, orderNumber: true, totalMinor: true, currency: true },
         });
+        if (lockedCode && totals.discount.amountMinor > 0) {
+          await tx.discountRedemption.create({
+            data: {
+              discountCodeId: lockedCode.id,
+              orderId: order.id,
+              amountMinor: totals.discount.amountMinor,
+              currency: totals.discount.currency,
+            },
+          });
+        }
         await attachToOrder(tx, {
           checkoutId: checkout.id,
           orderId: order.id,
@@ -326,7 +402,11 @@ export class CheckoutService {
           data: { status: 'COMPLETED', orderId: order.id },
         });
         await tx.cart.update({ where: { id: checkout.cart.id }, data: { status: 'CONVERTED' } });
-        return { orderId: order.id, replayed: false as const, order };
+        const redeemed =
+          lockedCode && totals.discount.amountMinor > 0
+            ? { id: lockedCode.id, code: lockedCode.code, amount: totals.discount }
+            : null;
+        return { orderId: order.id, replayed: false as const, order, redeemed };
       },
       { timeout: 15_000 },
     );
@@ -341,6 +421,15 @@ export class CheckoutService {
         totalMinor: outcome.order.totalMinor,
         currency: outcome.order.currency,
       });
+      if (outcome.redeemed) {
+        this.events.emit('discount.redeemed', {
+          discountCodeId: outcome.redeemed.id,
+          code: outcome.redeemed.code,
+          orderId: outcome.order.id,
+          amountMinor: outcome.redeemed.amount.amountMinor,
+          currency: outcome.redeemed.amount.currency,
+        });
+      }
     }
     return { order: await this.orderView(outcome.orderId), replayed: outcome.replayed };
   }
@@ -383,7 +472,7 @@ export class CheckoutService {
         );
         await tx.order.updateMany({
           where: { id: { in: orders.map((o) => o.id) }, status: 'PENDING' },
-          data: { status: 'CANCELLED' },
+          data: { status: 'CANCELLED', cancelledAt: now },
         });
         return { orders, released };
       });
@@ -515,6 +604,19 @@ export class CheckoutService {
     const parsedAddress = usAddressSchema.safeParse(checkout.shippingAddress);
     const shipTo = parsedAddress.success ? parsedAddress.data : null;
 
+    const { discount, discountError } = await this.quoteDiscount(checkout, priced);
+    // The tax provider is asked about what each line really costs: the
+    // discount spread over the lines in proportion (exact to the cent).
+    const lineAmounts = discount
+      ? allocate(
+          discount.amount,
+          priced.lines.map((l) => l.lineTotal),
+        ).map((share, i) => ({
+          ...priced.lines[i]!,
+          taxable: subtract(priced.lines[i]!.lineTotal, share),
+        }))
+      : priced.lines.map((l) => ({ ...l, taxable: l.lineTotal }));
+
     let tax: TaxResult | null = null;
     let taxError: Quote['taxError'] = null;
     let total: Money | null = null;
@@ -523,11 +625,11 @@ export class CheckoutService {
         tax = await this.calculateTax({
           scope: checkout.id,
           currency: checkout.cart.currency,
-          lines: priced.lines.map((l) => ({
+          lines: lineAmounts.map((l) => ({
             variantId: l.variantId,
             sku: l.sku,
             quantity: l.quantity,
-            amount: l.lineTotal,
+            amount: l.taxable,
           })),
           shipping: shipping.amount,
           shipTo,
@@ -539,6 +641,7 @@ export class CheckoutService {
     if (tax && shipping) {
       total = orderTotals({
         lineTotals: priced.lines.map((l) => l.lineTotal),
+        discount: discount?.amount,
         shipping: shipping.amount,
         tax: tax.tax,
         currency: checkout.cart.currency,
@@ -551,9 +654,35 @@ export class CheckoutService {
       shipTo,
       tax,
       taxError,
+      discount,
+      discountError,
       total,
-      fingerprint: fingerprint(priced, shipping),
+      fingerprint: fingerprint(priced, shipping, discount),
     };
+  }
+
+  /** The applied code, evaluated against this cart now (M7). */
+  private async quoteDiscount(
+    checkout: CheckoutRow,
+    priced: PricedCart,
+  ): Promise<Pick<Quote, 'discount' | 'discountError'>> {
+    if (!checkout.discountCodeId) return { discount: null, discountError: null };
+    const row = await this.discounts.findById(this.prisma, checkout.discountCodeId);
+    if (!row) {
+      return {
+        discount: null,
+        discountError: { code: 'INACTIVE', message: 'This code is not valid' },
+      };
+    }
+    const problem = discountProblem(toRule(row), {
+      subtotal: priced.subtotal,
+      now: new Date(),
+      usedCount: await this.discounts.usedCount(this.prisma, row.id),
+    });
+    if (problem) return { discount: null, discountError: problem };
+    const amount = discountAmount(toRule(row), priced.subtotal);
+    if (amount.amountMinor === 0) return { discount: null, discountError: null };
+    return { discount: { codeId: row.id, code: row.code, amount }, discountError: null };
   }
 
   /** The tax call, logged on failure by kind and message only (never the request: it holds the address). */
@@ -592,11 +721,26 @@ export class CheckoutService {
         message: 'Tax can’t be calculated for this shipping address. Check it and try again.',
       });
     }
+    if (quote.discountError) {
+      throw conflict('DISCOUNT_INVALID', quote.discountError.message, {
+        reason: quote.discountError.code,
+      });
+    }
     if (quote.taxError || !quote.tax || !quote.total) {
       throw new ServiceUnavailableException({
         statusCode: 503,
         code: 'TAX_UNAVAILABLE',
         message: 'Tax can’t be calculated right now. Please try again in a moment.',
+      });
+    }
+    if (quote.total.amountMinor < MIN_CHARGE_MINOR) {
+      // The payment provider can't charge less than this, so the order could
+      // never be paid (M7: reachable once a discount covers nearly everything).
+      throw new UnprocessableEntityException({
+        statusCode: 422,
+        code: 'TOTAL_BELOW_MINIMUM',
+        message: `Orders must total at least ${MIN_CHARGE_MINOR} cents to be paid`,
+        minimumMinor: MIN_CHARGE_MINOR,
       });
     }
   }
@@ -632,7 +776,12 @@ export class CheckoutService {
       shippingMinor: quote.shipping?.amount.amountMinor ?? null,
       taxMinor: quote.tax?.tax.amountMinor ?? null,
       taxError: quote.taxError,
+      discount: quote.discount
+        ? { code: quote.discount.code, amountMinor: quote.discount.amount.amountMinor }
+        : null,
+      discountError: quote.discountError,
       totalMinor: quote.total?.amountMinor ?? null,
+      belowMinimum: quote.total !== null && quote.total.amountMinor < MIN_CHARGE_MINOR,
       reservation: {
         heldUnits: holds.reduce((sum, h) => sum + h.quantity, 0),
         expiresAt,
@@ -651,6 +800,8 @@ export class CheckoutService {
         email: true,
         currency: true,
         subtotalMinor: true,
+        discountMinor: true,
+        discountCode: true,
         shippingMinor: true,
         taxMinor: true,
         totalMinor: true,
@@ -707,8 +858,13 @@ function minutesFromNow(minutes: number): Date {
   return new Date(Date.now() + minutes * 60_000);
 }
 
-function fingerprint(priced: PricedCart, shipping: ShippingOption | null): string {
+function fingerprint(
+  priced: PricedCart,
+  shipping: ShippingOption | null,
+  discount: Quote['discount'],
+): string {
   return JSON.stringify([
+    discount ? [discount.codeId, discount.amount.amountMinor] : null,
     priced.lines.map((l) => [
       l.variantId,
       l.quantity,

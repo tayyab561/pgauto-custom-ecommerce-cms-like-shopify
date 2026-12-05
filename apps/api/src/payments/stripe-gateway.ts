@@ -58,10 +58,25 @@ const paymentIntentSchema = z.object({
 const refundSchema = z.object({
   id: z.string().regex(/^(re|pyr)_[A-Za-z0-9_]+$/),
   object: z.literal('refund'),
+  amount: z.number().int().min(0).nullish(),
+  currency: currencySchema.nullish(),
   status: z.string().nullish(),
   payment_intent: z.string().nullish(),
   metadata: z.record(z.string(), z.string()).nullish(),
 });
+
+const disputeSchema = z.object({
+  id: z.string().regex(/^(dp|du)_[A-Za-z0-9_]+$/),
+  object: z.literal('dispute'),
+  amount: z.number().int().min(0),
+  currency: currencySchema,
+  reason: z.string().max(100).nullish(),
+  status: z.string().min(1).max(50),
+  payment_intent: z.string().nullish(),
+});
+
+/** Dispute statuses after which nothing more happens. */
+const CLOSED_DISPUTE_STATUSES = new Set(['won', 'lost', 'warning_closed', 'prevented']);
 
 /** Our metadata keys on every PaymentIntent and Refund. */
 const ORDER_ID_KEY = 'order_id';
@@ -217,10 +232,12 @@ export class StripeGateway implements PaymentGateway {
         }
         return { kind: 'payment_canceled', eventId, type, gatewayPaymentId: intent.id, orderId };
       }
+      case 'refund.created':
       case 'refund.updated':
       case 'refund.failed': {
         const parsed = refundSchema.safeParse(object);
         if (!parsed.success) throw new WebhookPayloadError(`Malformed ${type} payload`);
+        const { amount, currency } = parsed.data;
         return {
           kind: 'refund_updated',
           eventId,
@@ -229,6 +246,30 @@ export class StripeGateway implements PaymentGateway {
           refundId: parsed.data.metadata?.[REFUND_ID_KEY] ?? null,
           gatewayPaymentId: parsed.data.payment_intent ?? null,
           status: type === 'refund.failed' ? 'failed' : refundStatus(parsed.data.status),
+          amount:
+            amount !== null && amount !== undefined && currency
+              ? money(amount, upper(currency))
+              : null,
+        };
+      }
+      case 'charge.dispute.created':
+      case 'charge.dispute.updated':
+      case 'charge.dispute.closed':
+      case 'charge.dispute.funds_withdrawn':
+      case 'charge.dispute.funds_reinstated': {
+        const parsed = disputeSchema.safeParse(object);
+        if (!parsed.success) throw new WebhookPayloadError(`Malformed ${type} payload`);
+        const dispute = parsed.data;
+        return {
+          kind: 'dispute_updated',
+          eventId,
+          type,
+          gatewayDisputeId: dispute.id,
+          gatewayPaymentId: dispute.payment_intent ?? null,
+          amount: money(dispute.amount, upper(dispute.currency)),
+          reason: dispute.reason ?? null,
+          status: dispute.status,
+          closed: CLOSED_DISPUTE_STATUSES.has(dispute.status),
         };
       }
       default:

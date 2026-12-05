@@ -58,16 +58,21 @@ async function reset(): Promise<void> {
   // Reservations and checkouts first: checkouts reference orders and carts.
   await prisma.inventoryReservation.deleteMany();
   await prisma.checkout.deleteMany();
+  await prisma.discountRedemption.deleteMany();
+  await prisma.discountCode.deleteMany();
+  await prisma.emailOutbox.deleteMany();
   await prisma.shippingRate.deleteMany();
   await prisma.refund.deleteMany();
   await prisma.shipmentLine.deleteMany();
   await prisma.shipment.deleteMany();
+  await prisma.paymentDispute.deleteMany();
   await prisma.payment.deleteMany();
   await prisma.orderLine.deleteMany();
   await prisma.order.deleteMany();
   await prisma.cartLine.deleteMany();
   await prisma.cart.deleteMany();
   await prisma.address.deleteMany();
+  await prisma.customerToken.deleteMany();
   await prisma.customer.deleteMany();
   await prisma.inventoryLevel.deleteMany();
   await prisma.inventoryItem.deleteMany();

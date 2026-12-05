@@ -109,6 +109,27 @@ describe('orderTotals', () => {
     expect(totals.total).toEqual(money(89_239));
   });
 
+  it('takes a discount off the merchandise only, never below zero (M7)', () => {
+    const totals = orderTotals({
+      lineTotals: [money(80_000)],
+      discount: money(8_000),
+      shipping: money(1_500),
+      tax: money(5_040),
+      currency: 'USD',
+    });
+    expect(totals.discount).toEqual(money(8_000));
+    expect(totals.total).toEqual(money(78_540));
+    expect(() =>
+      orderTotals({
+        lineTotals: [money(1_000)],
+        discount: money(1_001),
+        shipping: money(0),
+        tax: money(0),
+        currency: 'USD',
+      }),
+    ).toThrow(RangeError);
+  });
+
   it('refuses mixed currencies', () => {
     expect(() =>
       orderTotals({

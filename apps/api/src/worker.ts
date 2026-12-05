@@ -14,7 +14,8 @@ import { QueueService } from './common/queue.service';
  * Runs the work that must never occupy a web request — image derivative
  * generation, CSV import analysis/apply, supplier sync (dry run, apply,
  * rollback), availability refresh, reservation expiry, payment reconcile
- * (refunds, voids, tax records), and scheduled cleanup. It boots the
+ * (refunds, voids, tax records and reversals), transactional email, and
+ * scheduled cleanup. It boots the
  * full Nest application context so jobs use exactly the same services,
  * permission checks, and audit trail as HTTP callers. Payload validation and
  * actor resolution live in JobDispatcherService.
@@ -41,6 +42,7 @@ async function bootstrap(): Promise<void> {
     QUEUE_NAMES.inventory,
     QUEUE_NAMES.supplierSync,
     QUEUE_NAMES.payments,
+    QUEUE_NAMES.email,
   ].map(
     (queueName) =>
       new Worker(queueName, async (job) => dispatcher.dispatch(job.name, job.data), options),
@@ -98,6 +100,17 @@ async function bootstrap(): Promise<void> {
     'payments-reconcile',
     { pattern: '* * * * *' },
     JOB_NAMES.reconcilePayments,
+    {},
+  );
+
+  // Transactional email (M7): delivers the outbox — order confirmations,
+  // supplier work orders, shipping and refund notices, account links,
+  // operator alerts. Also queued right after each write that adds mail.
+  await queues.schedule(
+    QUEUE_NAMES.email,
+    'email-send',
+    { pattern: '* * * * *' },
+    JOB_NAMES.sendEmails,
     {},
   );
 

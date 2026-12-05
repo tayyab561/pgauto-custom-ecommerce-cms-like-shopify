@@ -17,3 +17,5 @@ export * from './schemas/inventory';
 export * from './checkout/rules';
 export * from './schemas/checkout';
 export * from './schemas/payments';
+export * from './checkout/discounts';
+export * from './schemas/orders';

@@ -7,9 +7,10 @@ import { TaxAddressError, type TaxRequest } from './tax';
 /** Stripe Tax mapping and caching against a fake client: no network. */
 
 function fakeStripe() {
-  const calls: { calculations: unknown[]; transactions: unknown[] } = {
+  const calls: { calculations: unknown[]; transactions: unknown[]; reversals: unknown[] } = {
     calculations: [],
     transactions: [],
+    reversals: [],
   };
   const api: StripeTaxApi = {
     tax: {
@@ -27,6 +28,10 @@ function fakeStripe() {
         createFromCalculation: (params, options) => {
           calls.transactions.push({ params, options });
           return Promise.resolve({ id: 'tax_txn_1' });
+        },
+        createReversal: (params, options) => {
+          calls.reversals.push({ params, options });
+          return Promise.resolve({ id: `tax_rev_${calls.reversals.length}` });
         },
       },
     },
@@ -151,5 +156,46 @@ describe('StripeTaxCalculator', () => {
       },
       options: { idempotencyKey: 'tax-transaction:order_9' },
     });
+  });
+
+  it('reverses a refund: partial by the refunded total (negative), full with no amount (M7)', async () => {
+    const { api, calls } = fakeStripe();
+    const calculator = new StripeTaxCalculator(api, fakeRedis().redis);
+    const partial = await calculator.reverseTransaction({
+      transactionReference: 'tax_txn_1',
+      refundId: 'refund_1',
+      orderNumber: 1009,
+      amount: money(2_500),
+      mode: 'partial',
+    });
+    await calculator.reverseTransaction({
+      transactionReference: 'tax_txn_2',
+      refundId: 'refund_2',
+      orderNumber: 1010,
+      amount: money(80_000),
+      mode: 'full',
+    });
+    expect(partial).toBe('tax_rev_1');
+    expect(calls.reversals).toEqual([
+      {
+        params: {
+          mode: 'partial',
+          original_transaction: 'tax_txn_1',
+          reference: 'order-1009-refund-refund_1',
+          flat_amount: -2_500,
+          metadata: { refund_id: 'refund_1' },
+        },
+        options: { idempotencyKey: 'tax-reversal:refund_1' },
+      },
+      {
+        params: {
+          mode: 'full',
+          original_transaction: 'tax_txn_2',
+          reference: 'order-1010-refund-refund_2',
+          metadata: { refund_id: 'refund_2' },
+        },
+        options: { idempotencyKey: 'tax-reversal:refund_2' },
+      },
+    ]);
   });
 });

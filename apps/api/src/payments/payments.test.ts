@@ -734,7 +734,7 @@ describe('database invariants', () => {
           actorEmail: 'system:test',
         },
       }),
-    ).rejects.toThrow(/sale_has_order/);
+    ).rejects.toThrow(/order_rows_have_order/);
 
     const order = await payableOrder(item, 4);
     await expect(

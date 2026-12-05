@@ -1,4 +1,4 @@
-import { type Money, add, money } from '../money';
+import { type Money, add, money, subtract } from '../money';
 
 /**
  * Cart and checkout rules as pure functions (M5). The API service layer calls
@@ -116,23 +116,34 @@ export function shippingOptions(
 
 export interface OrderTotals {
   subtotal: Money;
+  discount: Money;
   shipping: Money;
   tax: Money;
   total: Money;
 }
 
-/** Subtotal + shipping + tax, all in one currency (add() throws on a mismatch). */
+/**
+ * Subtotal − discount + shipping + tax, all in one currency (add() throws on
+ * a mismatch). The discount (M7) comes off the merchandise only and can't
+ * exceed it.
+ */
 export function orderTotals(input: {
   lineTotals: readonly Money[];
+  discount?: Money;
   shipping: Money;
   tax: Money;
   currency: string;
 }): OrderTotals {
   const subtotal = input.lineTotals.reduce((sum, line) => add(sum, line), money(0, input.currency));
+  const discount = input.discount ?? money(0, input.currency);
+  if (discount.amountMinor < 0 || discount.amountMinor > subtotal.amountMinor) {
+    throw new RangeError('A discount must be between zero and the subtotal');
+  }
   return {
     subtotal,
+    discount,
     shipping: input.shipping,
     tax: input.tax,
-    total: add(add(subtotal, input.shipping), input.tax),
+    total: add(add(subtract(subtotal, discount), input.shipping), input.tax),
   };
 }

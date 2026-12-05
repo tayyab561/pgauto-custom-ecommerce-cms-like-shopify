@@ -7,6 +7,7 @@ import { AvailabilityService } from '../inventory/availability.service';
 import { SupplierSyncService } from '../inventory/supplier-sync.service';
 import { CheckoutService } from '../checkout/checkout.service';
 import { PaymentsService } from '../payments/payments.service';
+import { EmailService } from '../email/email.service';
 
 /**
  * Routes a queued job to the service that does the work.
@@ -25,6 +26,7 @@ export class JobDispatcherService {
     private readonly supplierSync: SupplierSyncService,
     private readonly checkouts: CheckoutService,
     private readonly payments: PaymentsService,
+    private readonly email: EmailService,
   ) {}
 
   async dispatch(jobName: string, data: unknown): Promise<unknown> {
@@ -100,6 +102,10 @@ export class JobDispatcherService {
       case JOB_NAMES.reconcilePayments: {
         parseJobPayload(jobName, data);
         return this.payments.reconcile();
+      }
+      case JOB_NAMES.sendEmails: {
+        parseJobPayload(jobName, data);
+        return this.email.sendDue();
       }
     }
   }

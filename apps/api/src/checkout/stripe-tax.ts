@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { money } from '@pgautohub/shared';
+import { type Money, money } from '@pgautohub/shared';
 import type { RedisService } from '../common/redis.service';
 import { TaxAddressError, type TaxCalculator, type TaxRequest, type TaxResult } from './tax';
 
@@ -52,6 +52,16 @@ export interface StripeTaxApi {
     transactions: {
       createFromCalculation(
         params: { calculation: string; reference: string; metadata?: Record<string, string> },
+        options: { idempotencyKey: string },
+      ): Promise<{ id: string }>;
+      createReversal(
+        params: {
+          mode: 'full' | 'partial';
+          original_transaction: string;
+          reference: string;
+          flat_amount?: number;
+          metadata?: Record<string, string>;
+        },
         options: { idempotencyKey: string },
       ): Promise<{ id: string }>;
     };
@@ -143,6 +153,31 @@ export class StripeTaxCalculator implements TaxCalculator {
       { idempotencyKey: `tax-transaction:${input.orderId}` },
     );
     return transaction.id;
+  }
+
+  /**
+   * M7: a refund's reversal. Partial reversals use `flat_amount` — the
+   * refunded total, tax included, as a negative number — which Stripe spreads
+   * across the transaction's lines and shipping in proportion.
+   */
+  async reverseTransaction(input: {
+    transactionReference: string;
+    refundId: string;
+    orderNumber: number;
+    amount: Money;
+    mode: 'full' | 'partial';
+  }): Promise<string> {
+    const reversal = await this.stripe.tax.transactions.createReversal(
+      {
+        mode: input.mode,
+        original_transaction: input.transactionReference,
+        reference: `order-${input.orderNumber}-refund-${input.refundId}`.slice(0, 500),
+        ...(input.mode === 'partial' ? { flat_amount: -input.amount.amountMinor } : {}),
+        metadata: { refund_id: input.refundId },
+      },
+      { idempotencyKey: `tax-reversal:${input.refundId}` },
+    );
+    return reversal.id;
   }
 
   private async readCache(key: string, currency: string): Promise<TaxResult | null> {

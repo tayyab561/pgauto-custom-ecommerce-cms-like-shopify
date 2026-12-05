@@ -18,6 +18,7 @@ export const QUEUE_NAMES = {
   inventory: 'inventory',
   supplierSync: 'supplier-sync',
   payments: 'payments',
+  email: 'email',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -33,6 +34,7 @@ export const JOB_NAMES = {
   rollbackSupplierSync: 'supplier-sync.rollback',
   releaseExpiredReservations: 'inventory.release-expired-reservations',
   reconcilePayments: 'payments.reconcile',
+  sendEmails: 'email.send',
 } as const;
 
 const id = z.string().min(1).max(64);
@@ -115,6 +117,16 @@ export type ReleaseExpiredReservationsJob = z.infer<typeof releaseExpiredReserva
 export const reconcilePaymentsJobSchema = z.object({}).strict();
 export type ReconcilePaymentsJob = z.infer<typeof reconcilePaymentsJobSchema>;
 
+/**
+ * Delivers due rows of the transactional email outbox (M7). Runs every
+ * minute and right after a write that queued mail. Takes nothing: the
+ * outbox says what is due, and each send carries the row's dedupe key as the
+ * provider's idempotency key, so a forged or repeated job can at worst send
+ * what was due anyway — once.
+ */
+export const sendEmailsJobSchema = z.object({}).strict();
+export type SendEmailsJob = z.infer<typeof sendEmailsJobSchema>;
+
 export interface JobPayloadMap {
   [JOB_NAMES.generateDerivatives]: GenerateDerivativesJob;
   [JOB_NAMES.cleanupOrphans]: CleanupOrphansJob;
@@ -126,6 +138,7 @@ export interface JobPayloadMap {
   [JOB_NAMES.rollbackSupplierSync]: RollbackSupplierSyncJob;
   [JOB_NAMES.releaseExpiredReservations]: ReleaseExpiredReservationsJob;
   [JOB_NAMES.reconcilePayments]: ReconcilePaymentsJob;
+  [JOB_NAMES.sendEmails]: SendEmailsJob;
 }
 
 export type JobName = keyof JobPayloadMap;
@@ -141,6 +154,7 @@ export const JOB_SCHEMAS: { [K in JobName]: z.ZodType<JobPayloadMap[K]> } = {
   [JOB_NAMES.rollbackSupplierSync]: rollbackSupplierSyncJobSchema,
   [JOB_NAMES.releaseExpiredReservations]: releaseExpiredReservationsJobSchema,
   [JOB_NAMES.reconcilePayments]: reconcilePaymentsJobSchema,
+  [JOB_NAMES.sendEmails]: sendEmailsJobSchema,
 };
 
 export class InvalidJobPayloadError extends Error {

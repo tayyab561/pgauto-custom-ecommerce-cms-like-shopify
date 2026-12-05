@@ -56,9 +56,9 @@ export interface LevelChange {
   locationId: string;
   locationCode: string;
   toOnHand: number;
-  reason: 'ADJUSTMENT' | 'SUPPLIER_SYNC' | 'SYNC_ROLLBACK' | 'SALE';
+  reason: 'ADJUSTMENT' | 'SUPPLIER_SYNC' | 'SYNC_ROLLBACK' | 'SALE' | 'RESTOCK';
   syncRunId?: string;
-  /** Required for SALE (a database CHECK holds it), absent otherwise. */
+  /** Required for SALE and RESTOCK (a database CHECK holds it), absent otherwise. */
   orderId?: string;
   reversesEntryId?: string;
   note?: string;
@@ -163,4 +163,65 @@ export async function recordSale(
     });
   }
   return result;
+}
+
+export interface RestockLine {
+  inventoryItemId: string;
+  variantId: string;
+  sku: string;
+  locationId: string;
+  locationCode: string;
+  units: number;
+}
+
+/**
+ * Gives a cancelled order's unshipped units back to the warehouses they were
+ * sold from (M7): one RESTOCK row per level, carrying the order id. Locks the
+ * levels itself, in id order like every other level lock. The caller decides
+ * how many units are due (never more than the order's SALE rows took there).
+ */
+export async function recordRestock(
+  tx: Tx,
+  input: { lines: RestockLine[]; orderId: string; orderNumber: number; actor: Actor },
+): Promise<SaleEntry[]> {
+  const due = input.lines.filter((l) => l.units > 0);
+  if (due.length === 0) return [];
+  const locked = await tx.$queryRaw<
+    Array<{ id: string; inventory_item_id: string; location_id: string; on_hand: number }>
+  >`SELECT id, inventory_item_id, location_id, on_hand FROM inventory_levels
+    WHERE (inventory_item_id, location_id) IN (
+      SELECT * FROM UNNEST(${due.map((l) => l.inventoryItemId)}::text[], ${due.map((l) => l.locationId)}::text[])
+    )
+    ORDER BY id
+    FOR UPDATE`;
+  const entries: SaleEntry[] = [];
+  for (const line of due) {
+    const level = locked.find(
+      (l) => l.inventory_item_id === line.inventoryItemId && l.location_id === line.locationId,
+    );
+    if (!level) continue; // The level was deleted with its location; nothing to give back to.
+    const entry = await changeLevel(tx, {
+      level: { id: level.id, onHand: level.on_hand },
+      inventoryItemId: line.inventoryItemId,
+      variantId: line.variantId,
+      sku: line.sku,
+      locationId: line.locationId,
+      locationCode: line.locationCode,
+      toOnHand: level.on_hand + line.units,
+      reason: 'RESTOCK',
+      orderId: input.orderId,
+      note: `Order #${input.orderNumber} cancelled before shipping`,
+      actor: input.actor,
+    });
+    entries.push({
+      entryId: entry.id,
+      variantId: line.variantId,
+      sku: line.sku,
+      locationCode: line.locationCode,
+      beforeOnHand: level.on_hand,
+      afterOnHand: level.on_hand + line.units,
+    });
+    level.on_hand += line.units;
+  }
+  return entries;
 }

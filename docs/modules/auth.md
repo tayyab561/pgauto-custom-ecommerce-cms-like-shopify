@@ -169,13 +169,16 @@ docker exec pgautohub-custom-ecommerce-store-postgres-1 psql -U pgautohub -d pga
 
 ## Known gaps, deliberately deferred
 
-- **No password reset by email.** Needs the Resend integration that arrives with
-  transactional email in M7. Until then an owner resets a password directly.
+- ~~No password reset by email~~ — customers: done in M7
+  ([orders.md](orders.md#customer-password-reset-and-email-verification)).
+  **Admin** password reset by email is still not built: an owner resets an
+  admin's password directly.
 - **No CSRF token.** Mitigated by `sameSite=lax` plus requiring
   `content-type: application/json` on mutating routes, which blocks the simple
   cross-origin form post CSRF depends on. Revisit if a route ever accepts form
   encoding.
-- **Customer email verification** is not implemented; same email dependency.
+- ~~Customer email verification~~ — done in M7. Nothing requires a verified
+  address yet (checkout works for guests); it is recorded for later use.
 - **`admin_users` has no soft delete.** Deactivation (`is_active`) is the
   intended off-switch, and the audit trail keeps the actor's email as a
   snapshot, so history survives a hard delete.

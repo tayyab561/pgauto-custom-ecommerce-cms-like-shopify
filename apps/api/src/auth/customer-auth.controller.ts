@@ -13,9 +13,15 @@ import type { Request, Response } from 'express';
 import {
   customerLoginSchema,
   customerRegisterSchema,
+  passwordResetConfirmSchema,
+  passwordResetRequestSchema,
+  verifyEmailSchema,
   type CustomerActor,
   type CustomerLoginInput,
   type CustomerRegisterInput,
+  type PasswordResetConfirmInput,
+  type PasswordResetRequestInput,
+  type VerifyEmailInput,
 } from '@pgautohub/shared';
 import { ZodBody } from '../common/zod-body.pipe';
 import { CustomerAuthService } from './customer-auth.service';
@@ -76,5 +82,44 @@ export class CustomerAuthController {
   @UseGuards(CustomerSessionGuard)
   me(@CurrentActor() actor: CustomerActor) {
     return { id: actor.id, email: actor.email };
+  }
+
+  /** Always 202, account or not: the answer must not reveal who has one. */
+  @Post('password-reset/request')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @RateLimit({ scope: 'customer-password-reset', limit: 5, windowSeconds: 3600, byEmail: true })
+  async requestPasswordReset(
+    @Body(new ZodBody(passwordResetRequestSchema)) body: PasswordResetRequestInput,
+  ) {
+    await this.auth.requestPasswordReset(body.email);
+    return { accepted: true };
+  }
+
+  @Post('password-reset/confirm')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RateLimit({ scope: 'customer-password-reset-confirm', limit: 10, windowSeconds: 3600 })
+  async confirmPasswordReset(
+    @Body(new ZodBody(passwordResetConfirmSchema)) body: PasswordResetConfirmInput,
+    @Req() req: Request,
+  ): Promise<void> {
+    await this.auth.confirmPasswordReset(body.token, body.newPassword, requestContext(req));
+  }
+
+  @Post('verify-email')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @RateLimit({ scope: 'customer-verify-email', limit: 20, windowSeconds: 3600 })
+  async verifyEmail(
+    @Body(new ZodBody(verifyEmailSchema)) body: VerifyEmailInput,
+    @Req() req: Request,
+  ): Promise<void> {
+    await this.auth.verifyEmail(body.token, requestContext(req));
+  }
+
+  @Post('verify-email/resend')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @UseGuards(CustomerSessionGuard)
+  @RateLimit({ scope: 'customer-verify-resend', limit: 3, windowSeconds: 3600 })
+  resendVerification(@CurrentActor() actor: CustomerActor) {
+    return this.auth.resendVerification(actor);
   }
 }

@@ -82,3 +82,20 @@ export const auditLogQuerySchema = z.object({
   subjectId: z.string().trim().min(1).max(64).optional(),
 });
 export type AuditLogQuery = z.infer<typeof auditLogQuerySchema>;
+
+// M7 — emailed one-time tokens (password reset, email verification).
+const oneTimeToken = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_-]{43}$/, 'Invalid token');
+
+export const passwordResetRequestSchema = z.object({ email: emailSchema }).strict();
+export type PasswordResetRequestInput = z.infer<typeof passwordResetRequestSchema>;
+
+export const passwordResetConfirmSchema = z
+  .object({ token: oneTimeToken, newPassword: passwordSchema })
+  .strict();
+export type PasswordResetConfirmInput = z.infer<typeof passwordResetConfirmSchema>;
+
+export const verifyEmailSchema = z.object({ token: oneTimeToken }).strict();
+export type VerifyEmailInput = z.infer<typeof verifyEmailSchema>;

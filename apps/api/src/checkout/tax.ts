@@ -58,6 +58,22 @@ export interface TaxCalculator {
     orderId: string;
     orderNumber: number;
   }): Promise<string>;
+  /**
+   * M7: reverses (part of) a recorded transaction after a refund, so the
+   * refunded sale stops counting in filings. `full` only for a refund of the
+   * whole order with nothing reversed before it; otherwise `partial` by the
+   * refunded amount (tax included). Returns the provider's reversal id.
+   * Called by the payments reconcile job only.
+   */
+  reverseTransaction?(input: TaxReversalRequest): Promise<string>;
+}
+
+export interface TaxReversalRequest {
+  transactionReference: string;
+  refundId: string;
+  orderNumber: number;
+  amount: Money;
+  mode: 'full' | 'partial';
 }
 
 export const TAX_CALCULATOR = Symbol('TAX_CALCULATOR');

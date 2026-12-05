@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { InventoryModule } from '../inventory/inventory.module';
+import { DiscountsModule } from '../discounts/discounts.module';
 import { CartService } from './cart.service';
 import { CheckoutService } from './checkout.service';
 import { ShippingRatesService } from './shipping-rates.service';
@@ -14,7 +15,7 @@ import {
 } from './checkout.controller';
 
 @Module({
-  imports: [AuthModule, InventoryModule],
+  imports: [AuthModule, InventoryModule, DiscountsModule],
   controllers: [
     CartsController,
     AdminCartsController,

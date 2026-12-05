@@ -34,6 +34,11 @@ import {
   reserveForCheckout,
 } from '../inventory/inventory-reservations';
 import { recordSale } from '../inventory/inventory-ledger';
+import { EmailService } from '../email/email.service';
+import { queueEmail } from '../email/email-outbox';
+import { refundIssuedEmail } from '../email/email-templates';
+import { orderStatusUrl } from '../email/email-config';
+import { onOrderPaid } from '../orders/order-paid';
 import {
   type GatewayEvent,
   type GatewayRefundStatus,
@@ -80,6 +85,8 @@ type Outcome =
   | 'cancelled'
   | 'failed_attempt'
   | 'refund_updated'
+  | 'dashboard_refund'
+  | 'dispute_recorded'
   | 'unknown_payment'
   | 'unknown_refund'
   | 'ignored';
@@ -88,11 +95,15 @@ export interface WebhookResult {
   outcome: Outcome | 'replayed';
 }
 
-/** Work to do after the transaction commits: events, and whether the reconcile job is due. */
+/** Work to do after the transaction commits: events, and whether the reconcile / email jobs are due. */
 interface AfterCommit {
   emit: Array<() => void>;
   reconcile: boolean;
+  email: boolean;
 }
+
+/** Order statuses a full refund turns into REFUNDED. */
+const REFUNDABLE_ORDER_STATUSES = ['PAID', 'PARTIALLY_FULFILLED', 'FULFILLED'];
 
 /**
  * Payments (M6): the step between a PENDING order holding stock and a PAID
@@ -131,6 +142,7 @@ export class PaymentsService {
     private readonly carts: CartService,
     @Inject(PAYMENT_GATEWAY) private readonly gateway: PaymentGateway,
     @Inject(TAX_CALCULATOR) private readonly tax: TaxCalculator,
+    private readonly email: EmailService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -295,7 +307,7 @@ export class PaymentsService {
 
   /** Applies a verified event exactly once. Public for tests of the concurrency guarantees. */
   async processEvent(event: GatewayEvent): Promise<WebhookResult> {
-    const after: AfterCommit = { emit: [], reconcile: false };
+    const after: AfterCommit = { emit: [], reconcile: false, email: false };
     const gatewayPaymentId = 'gatewayPaymentId' in event ? event.gatewayPaymentId : null;
 
     const outcome = await this.prisma.$transaction(
@@ -328,6 +340,7 @@ export class PaymentsService {
     }
     for (const emit of after.emit) emit();
     if (after.reconcile) await this.enqueueReconcile();
+    if (after.email) await this.email.enqueueSend();
     return { outcome };
   }
 
@@ -362,8 +375,8 @@ export class PaymentsService {
               where: { gatewayRefundId: event.gatewayRefundId },
               select: { id: true },
             });
-        // A refund made in the provider's dashboard: staff refunds arrive in M7.
-        if (!refund) return { outcome: 'unknown_refund', orderId: null };
+        // Not one of ours: a refund made in the provider's dashboard (M7).
+        if (!refund) return this.onDashboardRefund(tx, event, after);
         const orderId = await this.settleRefund(
           tx,
           refund.id,
@@ -373,9 +386,142 @@ export class PaymentsService {
         );
         return { outcome: 'refund_updated', orderId };
       }
+      case 'dispute_updated':
+        return this.onDispute(tx, event, after);
       case 'ignored':
         return { outcome: 'ignored', orderId: null };
     }
+  }
+
+  /**
+   * A refund made in the gateway's dashboard (M7): recorded as a DASHBOARD
+   * refund so the order's refunded total, its payment status and its tax are
+   * right. Later events for it match by the gateway's refund id.
+   */
+  private async onDashboardRefund(
+    tx: Tx,
+    event: Extract<GatewayEvent, { kind: 'refund_updated' }>,
+    after: AfterCommit,
+  ): Promise<{ outcome: Outcome; orderId: string | null }> {
+    if (!event.gatewayPaymentId || !event.amount || event.amount.amountMinor <= 0) {
+      return { outcome: 'unknown_refund', orderId: null };
+    }
+    const found = await this.findPayment(tx, event.gatewayPaymentId, null);
+    if (!found) return { outcome: 'unknown_refund', orderId: null };
+    const order = await this.lockOrder(tx, found.orderId);
+    const payment = await this.lockPayment(tx, found.id);
+    const paying = await this.isPayingPayment(tx, event.gatewayPaymentId);
+    const refund = await tx.refund.create({
+      data: {
+        orderId: order.id,
+        paymentId: payment.id,
+        amountMinor: event.amount.amountMinor,
+        currency: event.amount.currency,
+        reason: 'dashboard',
+        kind: 'DASHBOARD',
+        gatewayRefundId: event.gatewayRefundId,
+        // Money the order was taxed on came back: its tax record must shrink too.
+        reversesTax: paying && order.tax_reference !== null,
+      },
+      select: { id: true },
+    });
+    this.logger.warn(
+      `Refund ${event.gatewayRefundId} for order #${order.order_number} was made in the gateway dashboard; recorded`,
+    );
+    after.emit.push(() =>
+      this.events.emit('refund.requested', {
+        refundId: refund.id,
+        orderId: order.id,
+        paymentId: payment.id,
+        amountMinor: event.amount!.amountMinor,
+        currency: event.amount!.currency,
+        reason: 'dashboard',
+        kind: 'DASHBOARD',
+      }),
+    );
+    await this.settleRefund(tx, refund.id, event.gatewayRefundId, event.status, after);
+    return { outcome: 'dashboard_refund', orderId: order.id };
+  }
+
+  /**
+   * A chargeback (M7): mirrored into payment_disputes so the order shows it,
+   * and an alert goes to the operator (EmailService listens for
+   * dispute.opened). Responding happens in the gateway's dashboard; a lost
+   * dispute is not turned into a refund row — the gateway took the money,
+   * the dispute row records it.
+   */
+  private async onDispute(
+    tx: Tx,
+    event: Extract<GatewayEvent, { kind: 'dispute_updated' }>,
+    after: AfterCommit,
+  ): Promise<{ outcome: Outcome; orderId: string | null }> {
+    if (!event.gatewayPaymentId) return { outcome: 'unknown_payment', orderId: null };
+    const payment = await this.findPayment(tx, event.gatewayPaymentId, null);
+    if (!payment) return { outcome: 'unknown_payment', orderId: null };
+
+    const existing = await tx.paymentDispute.findUnique({
+      where: { gatewayDisputeId: event.gatewayDisputeId },
+      select: { id: true, status: true, closedAt: true },
+    });
+    const closedAt = event.closed ? new Date() : null;
+    if (!existing) {
+      const dispute = await tx.paymentDispute.create({
+        data: {
+          paymentId: payment.id,
+          orderId: payment.orderId,
+          gatewayDisputeId: event.gatewayDisputeId,
+          amountMinor: event.amount.amountMinor,
+          currency: event.amount.currency,
+          reason: event.reason,
+          status: event.status,
+          closedAt,
+        },
+        select: { id: true },
+      });
+      after.emit.push(() => {
+        this.events.emit('dispute.opened', {
+          disputeId: dispute.id,
+          orderId: payment.orderId,
+          paymentId: payment.id,
+          amountMinor: event.amount.amountMinor,
+          currency: event.amount.currency,
+          reason: event.reason,
+        });
+        if (event.closed) {
+          this.events.emit('dispute.closed', {
+            disputeId: dispute.id,
+            orderId: payment.orderId,
+            status: event.status,
+          });
+        }
+      });
+      return { outcome: 'dispute_recorded', orderId: payment.orderId };
+    }
+
+    await tx.paymentDispute.update({
+      where: { id: existing.id },
+      data: {
+        status: event.status,
+        amountMinor: event.amount.amountMinor,
+        reason: event.reason,
+        ...(event.closed && !existing.closedAt ? { closedAt } : {}),
+      },
+    });
+    const nowClosed = event.closed && !existing.closedAt;
+    after.emit.push(() =>
+      nowClosed
+        ? this.events.emit('dispute.closed', {
+            disputeId: existing.id,
+            orderId: payment.orderId,
+            status: event.status,
+          })
+        : this.events.emit('dispute.updated', {
+            disputeId: existing.id,
+            orderId: payment.orderId,
+            status: event.status,
+          }),
+    );
+    return { outcome: 'dispute_recorded', orderId: payment.orderId };
   }
 
   private async onSucceeded(
@@ -490,7 +636,10 @@ export class PaymentsService {
     if (order.status === 'PENDING') {
       // The intent can't be paid any more, so the order can't be either.
       const released = await releaseForOrders(tx, [order.id], 'payment_canceled');
-      await tx.order.update({ where: { id: order.id }, data: { status: 'CANCELLED' } });
+      await tx.order.update({
+        where: { id: order.id },
+        data: { status: 'CANCELLED', cancelledAt: new Date() },
+      });
       after.emit.push(() => {
         this.events.emit('order.cancelled', {
           orderId: order.id,
@@ -533,6 +682,15 @@ export class PaymentsService {
       where: { id: order.id },
       data: { status: 'PAID', paidAt: new Date() },
     });
+    // M7: shipments per warehouse, the confirmation and the supplier work
+    // orders — in this transaction, so they exist exactly when PAID does.
+    const paid = await onOrderPaid(tx, { orderId: order.id, committed });
+    if (paid.emailIds.length) after.email = true;
+    for (const supplierId of paid.unnotifiedSuppliers) {
+      this.logger.warn(
+        `Order #${order.order_number}: supplier ${supplierId} has no contact email — forward the order by hand`,
+      );
+    }
     for (const short of sale.shortfalls) {
       this.logger.warn(
         `Order #${order.order_number}: ${short.units} unit(s) of ${short.sku} at ${short.locationCode} sold beyond recorded stock — confirm with the supplier`,
@@ -556,6 +714,19 @@ export class PaymentsService {
         currency: order.currency,
         late,
       });
+      for (const shipment of paid.shipments) {
+        this.events.emit('shipment.created', {
+          shipmentId: shipment.shipmentId,
+          orderId: order.id,
+          supplierId: shipment.supplierId,
+          locationId: shipment.locationId,
+          units: shipment.units,
+          source: 'payment',
+        });
+      }
+      for (const emailId of paid.emailIds) {
+        this.events.emit('email.queued', { emailId, kind: 'order', orderId: order.id });
+      }
       for (const entry of sale.entries) {
         this.events.emit('inventory.changed', {
           variantId: entry.variantId,
@@ -639,8 +810,26 @@ export class PaymentsService {
         amountMinor,
         currency,
         reason,
+        kind: 'SYSTEM',
       }),
     );
+  }
+
+  /**
+   * Whether this gateway payment is the one that paid its order (its
+   * succeeded webhook turned the order PAID), as opposed to a duplicate or a
+   * refunded mismatch. Only refunds of the paying payment refund the order.
+   */
+  private async isPayingPayment(tx: Tx, gatewayPaymentId: string): Promise<boolean> {
+    const row = await tx.paymentWebhookEvent.findFirst({
+      where: {
+        gateway: this.gateway.name,
+        gatewayPaymentId,
+        outcome: { in: ['paid', 'late_paid'] },
+      },
+      select: { id: true },
+    });
+    return row !== null;
   }
 
   /**
@@ -680,8 +869,7 @@ export class PaymentsService {
       data: { status: final, gatewayRefundId },
     });
     if (final === 'SUCCEEDED') {
-      // System refunds (M6) always return the whole captured amount.
-      await tx.payment.update({ where: { id: refund.payment_id }, data: { status: 'REFUNDED' } });
+      await this.applySucceededRefund(tx, refund, after);
     }
     const payload = {
       refundId: refund.id,
@@ -702,6 +890,85 @@ export class PaymentsService {
     return refund.order_id;
   }
 
+  /**
+   * A refund's money is back with the customer (M7: partial refunds): the
+   * payment is REFUNDED once its succeeded refunds cover what was captured,
+   * PARTIALLY_REFUNDED before that; an order whose paying payment is fully
+   * refunded becomes REFUNDED (a cancelled order stays CANCELLED). The
+   * customer is told by email.
+   */
+  private async applySucceededRefund(
+    tx: Tx,
+    refund: {
+      id: string;
+      order_id: string;
+      payment_id: string;
+      amount_minor: number;
+      currency: string;
+    },
+    after: AfterCommit,
+  ): Promise<void> {
+    const payment = await tx.payment.findUniqueOrThrow({
+      where: { id: refund.payment_id },
+      select: { id: true, amountMinor: true, gatewayPaymentId: true },
+    });
+    const [refunded, system] = await Promise.all([
+      tx.refund.aggregate({
+        where: { paymentId: payment.id, status: 'SUCCEEDED' },
+        _sum: { amountMinor: true },
+      }),
+      tx.refund.count({ where: { id: refund.id, kind: 'SYSTEM' } }),
+    ]);
+    // A system refund (amount mismatch, late payment) always gives back
+    // everything that was captured, which can differ from the amount asked.
+    const full = system > 0 || (refunded._sum.amountMinor ?? 0) >= payment.amountMinor;
+    await tx.payment.update({
+      where: { id: payment.id },
+      data: { status: full ? 'REFUNDED' : 'PARTIALLY_REFUNDED' },
+    });
+
+    const order = await this.lockOrder(tx, refund.order_id);
+    if (
+      full &&
+      REFUNDABLE_ORDER_STATUSES.includes(order.status) &&
+      payment.gatewayPaymentId &&
+      (await this.isPayingPayment(tx, payment.gatewayPaymentId))
+    ) {
+      await tx.order.update({ where: { id: order.id }, data: { status: 'REFUNDED' } });
+      after.emit.push(() =>
+        this.events.emit('order.status_changed', {
+          orderId: order.id,
+          orderNumber: order.order_number,
+          from: order.status,
+          to: 'REFUNDED',
+        }),
+      );
+    }
+
+    const contact = await tx.order.findUniqueOrThrow({
+      where: { id: order.id },
+      select: { email: true },
+    });
+    const emailId = await queueEmail(tx, {
+      kind: 'refund_issued',
+      dedupeKey: `refund_issued:${refund.id}`,
+      to: contact.email,
+      orderId: order.id,
+      rendered: refundIssuedEmail({
+        orderNumber: order.order_number,
+        amountMinor: refund.amount_minor,
+        currency: refund.currency,
+        statusUrl: orderStatusUrl(order.id),
+      }),
+    });
+    if (emailId) {
+      after.email = true;
+      after.emit.push(() =>
+        this.events.emit('email.queued', { emailId, kind: 'refund_issued', orderId: order.id }),
+      );
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Reconcile (worker job, every minute and after webhooks that need it)
   // -------------------------------------------------------------------------
@@ -711,11 +978,19 @@ export class PaymentsService {
    *   1. send PENDING refunds (idempotency key = our refund id);
    *   2. cancel the open payment of an order the sweep cancelled, so a
    *      shopper can't pay for stock that was released;
-   *   3. commit paid orders' tax calculations with the tax provider.
+   *   3. commit paid orders' tax calculations with the tax provider;
+   *   4. reverse the taxed part of succeeded refunds (M7), once the order's
+   *      tax transaction exists.
    * A failure is logged and retried on the next pass.
    */
   async reconcile() {
-    const result = { refundsSent: 0, paymentsVoided: 0, taxRecorded: 0, errors: 0 };
+    const result = {
+      refundsSent: 0,
+      paymentsVoided: 0,
+      taxRecorded: 0,
+      taxReversed: 0,
+      errors: 0,
+    };
 
     const dueRefunds = await this.prisma.refund.findMany({
       where: { status: 'PENDING', gatewayRefundId: null },
@@ -738,11 +1013,12 @@ export class PaymentsService {
           amount: money(refund.amountMinor, refund.currency),
           idempotencyKey: `refund:${refund.id}`,
         });
-        const after: AfterCommit = { emit: [], reconcile: false };
+        const after: AfterCommit = { emit: [], reconcile: false, email: false };
         await this.prisma.$transaction((tx) =>
           this.settleRefund(tx, refund.id, sent.gatewayRefundId, sent.status, after),
         );
         for (const emit of after.emit) emit();
+        if (after.email) await this.email.enqueueSend();
         result.refundsSent += 1;
       } catch (err) {
         result.errors += 1;
@@ -815,9 +1091,77 @@ export class PaymentsService {
       }
     }
 
-    if (result.refundsSent || result.paymentsVoided || result.taxRecorded || result.errors) {
+    if (this.tax.reverseTransaction) {
+      const due = await this.prisma.refund.findMany({
+        where: {
+          status: 'SUCCEEDED',
+          reversesTax: true,
+          taxReversalReference: null,
+          order: { taxTransactionReference: { not: null } },
+        },
+        orderBy: { createdAt: 'asc' },
+        take: RECONCILE_BATCH,
+        select: {
+          id: true,
+          amountMinor: true,
+          currency: true,
+          order: {
+            select: {
+              id: true,
+              orderNumber: true,
+              totalMinor: true,
+              taxProvider: true,
+              taxTransactionReference: true,
+              _count: { select: { refunds: { where: { taxReversalReference: { not: null } } } } },
+            },
+          },
+        },
+      });
+      for (const refund of due) {
+        const order = refund.order;
+        try {
+          // `full` only for one refund of the whole order with nothing reversed
+          // before it; anything else reverses exactly the refunded amount.
+          const mode =
+            refund.amountMinor === order.totalMinor && order._count.refunds === 0
+              ? 'full'
+              : 'partial';
+          const reference = await this.tax.reverseTransaction({
+            transactionReference: order.taxTransactionReference!,
+            refundId: refund.id,
+            orderNumber: order.orderNumber,
+            amount: money(refund.amountMinor, refund.currency),
+            mode,
+          });
+          const saved = await this.prisma.refund.updateMany({
+            where: { id: refund.id, taxReversalReference: null },
+            data: { taxReversalReference: reference },
+          });
+          if (saved.count > 0) {
+            this.events.emit('tax.reversed', {
+              orderId: order.id,
+              refundId: refund.id,
+              provider: order.taxProvider ?? 'unknown',
+              reference,
+            });
+            result.taxReversed += 1;
+          }
+        } catch (err) {
+          result.errors += 1;
+          this.logger.error(`Tax reversal for refund ${refund.id} failed: ${errorMessage(err)}`);
+        }
+      }
+    }
+
+    if (
+      result.refundsSent ||
+      result.paymentsVoided ||
+      result.taxRecorded ||
+      result.taxReversed ||
+      result.errors
+    ) {
       this.logger.log(
-        `Reconciled: ${result.refundsSent} refunds sent, ${result.paymentsVoided} payments voided, ${result.taxRecorded} tax records, ${result.errors} errors`,
+        `Reconciled: ${result.refundsSent} refunds sent, ${result.paymentsVoided} payments voided, ${result.taxRecorded} tax records, ${result.taxReversed} tax reversals, ${result.errors} errors`,
       );
     }
     return result;
@@ -929,7 +1273,7 @@ export class PaymentsService {
     return rows[0]!;
   }
 
-  private async enqueueReconcile(): Promise<void> {
+  async enqueueReconcile(): Promise<void> {
     try {
       await this.queue.enqueue(QUEUE_NAMES.payments, JOB_NAMES.reconcilePayments, {});
     } catch (err) {

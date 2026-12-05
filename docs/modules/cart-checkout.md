@@ -294,9 +294,11 @@ Sending the last request again returns the same order with 200.
 - ~~Payment and commit are M6~~ — done in M6: the webhook commits the
   reservations as a `SALE` (`on_hand` and `reserved` together); a late
   payment re-reserves, else refunds ([payments.md](payments.md#late-payment-decision)).
-- **Discount codes** (ADR 0002: basic codes in v1) are not in M5;
-  `orders.discount_minor` stays 0. Needs a home — M6 or M7.
-- **No customer order history / order-status page** — M7.
+- ~~Discount codes~~ — done in M7 ([orders.md](orders.md#discount-codes)):
+  `PATCH /checkouts/:id` takes `discountCode`; the view shows `discount`,
+  `discountError` and `belowMinimum`; place order re-checks the code under
+  its row lock and refuses totals under 50 cents (`TOTAL_BELOW_MINIMUM`).
+- ~~No customer order history / order-status page~~ — done in M7.
 - **US addresses only** (50 states + DC); the suppliers ship domestically.
 - **An untracked variant's stock count is ignored in the cart's soft check**
   only when it is zero; a nonzero count on an untracked variant would cap the

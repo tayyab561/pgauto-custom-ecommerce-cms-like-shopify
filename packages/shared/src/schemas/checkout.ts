@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MAX_LINE_QUANTITY } from '../checkout/rules';
+import { discountCodeInputSchema } from './orders';
 
 /**
  * Boundary validation for cart, checkout and shipping-rate routes (M5).
@@ -65,6 +66,8 @@ export const updateCheckoutSchema = z
     /** Null = same as shipping. */
     billingAddress: usAddressSchema.nullable().optional(),
     shippingRateId: id.nullable().optional(),
+    /** M7: a discount code to apply, or null to remove it. */
+    discountCode: discountCodeInputSchema.nullable().optional(),
   })
   .strict()
   .refine((value) => Object.keys(value).length > 0, 'Nothing to update');

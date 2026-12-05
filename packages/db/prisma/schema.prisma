@@ -564,6 +564,8 @@ enum InventoryLedgerReason {
   SYNC_ROLLBACK
   /// M6: a paid order took the units (on_hand and reserved fall together).
   SALE
+  /// M7: a paid order was cancelled before it shipped; its units went back.
+  RESTOCK
 
   @@map("inventory_ledger_reason")
 }
@@ -719,6 +721,8 @@ model Customer {
   lastName         String?   @map("last_name")
   phone            String?
   acceptsMarketing Boolean   @default(false) @map("accepts_marketing")
+  /// M7: set when the customer proved they read mail at this address.
+  emailVerifiedAt  DateTime? @map("email_verified_at")
   deletedAt        DateTime? @map("deleted_at")
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
@@ -726,6 +730,7 @@ model Customer {
   addresses Address[]
   carts     Cart[]
   orders    Order[]
+  tokens    CustomerToken[]
 
   @@map("customers")
 }
@@ -824,33 +829,39 @@ enum OrderStatus {
 // Addresses are stored as JSONB SNAPSHOTS (not FKs): an order is an immutable
 // record; editing your address book must never rewrite order history.
 model Order {
-  id              String      @id @default(cuid())
-  orderNumber     Int         @unique @default(autoincrement()) @map("order_number")
-  customerId      String?     @map("customer_id")
-  email           String
-  status          OrderStatus @default(PENDING)
-  currency        String      @default("USD") @db.VarChar(3)
-  subtotalMinor   Int         @map("subtotal_minor")
-  discountMinor   Int         @default(0) @map("discount_minor")
-  shippingMinor   Int         @default(0) @map("shipping_minor")
-  taxMinor        Int         @default(0) @map("tax_minor")
-  totalMinor      Int         @map("total_minor")
-  shippingAddress Json?       @map("shipping_address")
-  billingAddress  Json?       @map("billing_address")
-  note            String?
-  idempotencyKey  String?     @unique @map("idempotency_key")
+  id                      String      @id @default(cuid())
+  orderNumber             Int         @unique @default(autoincrement()) @map("order_number")
+  customerId              String?     @map("customer_id")
+  email                   String
+  status                  OrderStatus @default(PENDING)
+  currency                String      @default("USD") @db.VarChar(3)
+  subtotalMinor           Int         @map("subtotal_minor")
+  discountMinor           Int         @default(0) @map("discount_minor")
+  shippingMinor           Int         @default(0) @map("shipping_minor")
+  taxMinor                Int         @default(0) @map("tax_minor")
+  totalMinor              Int         @map("total_minor")
+  shippingAddress         Json?       @map("shipping_address")
+  billingAddress          Json?       @map("billing_address")
+  note                    String?
+  idempotencyKey          String?     @unique @map("idempotency_key")
   /// Snapshot of the shipping rate's name at order time (M5).
-  shippingMethod  String?     @map("shipping_method")
+  shippingMethod          String?     @map("shipping_method")
   /// Which TaxCalculator priced the tax ('none' in dev/test; Stripe Tax from M6) and its calculation id.
-  taxProvider     String?     @map("tax_provider")
-  taxReference    String?     @map("tax_reference")
+  taxProvider             String?     @map("tax_provider")
+  taxReference            String?     @map("tax_reference")
   /// M6: the provider's committed tax record (Stripe Tax transaction), written after payment.
-  taxTransactionReference String? @map("tax_transaction_reference")
-  placedAt        DateTime?   @map("placed_at")
+  taxTransactionReference String?     @map("tax_transaction_reference")
+  placedAt                DateTime?   @map("placed_at")
   /// M6: when the payment webhook moved the order to PAID.
-  paidAt          DateTime?   @map("paid_at")
-  createdAt       DateTime    @default(now()) @map("created_at")
-  updatedAt       DateTime    @updatedAt @map("updated_at")
+  paidAt                  DateTime?   @map("paid_at")
+  /// M7: snapshot of the discount code applied (the code row may change later).
+  discountCode            String?     @map("discount_code")
+  /// M7: when every unit had shipped.
+  fulfilledAt             DateTime?   @map("fulfilled_at")
+  /// M7: when the order was cancelled (unpaid by the sweep, or by staff after payment).
+  cancelledAt             DateTime?   @map("cancelled_at")
+  createdAt               DateTime    @default(now()) @map("created_at")
+  updatedAt               DateTime    @updatedAt @map("updated_at")
 
   customer     Customer?              @relation(fields: [customerId], references: [id], onDelete: SetNull)
   lines        OrderLine[]
@@ -859,9 +870,12 @@ model Order {
   refunds      Refund[]
   checkout     Checkout?
   reservations InventoryReservation[]
+  redemption   DiscountRedemption?
+  disputes     PaymentDispute[]
 
-  @@index([customerId])
+  @@index([customerId, placedAt])
   @@index([status, placedAt])
+  @@index([placedAt])
   @@map("orders")
 }
 
@@ -913,8 +927,9 @@ model Payment {
   createdAt        DateTime      @default(now()) @map("created_at")
   updatedAt        DateTime      @updatedAt @map("updated_at")
 
-  order   Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  refunds Refund[]
+  order    Order            @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  refunds  Refund[]
+  disputes PaymentDispute[]
 
   @@unique([gateway, gatewayPaymentId])
   @@index([orderId])
@@ -942,6 +957,8 @@ model Shipment {
   trackingNumber String?        @map("tracking_number")
   shippedAt      DateTime?      @map("shipped_at")
   deliveredAt    DateTime?      @map("delivered_at")
+  /// M7: when a PENDING shipment was cancelled (the order was cancelled before it shipped).
+  cancelledAt    DateTime?      @map("cancelled_at")
   createdAt      DateTime       @default(now()) @map("created_at")
   updatedAt      DateTime       @updatedAt @map("updated_at")
 
@@ -979,17 +996,39 @@ enum RefundStatus {
   @@map("refund_status")
 }
 
+enum RefundKind {
+  /// Queued by the system itself (M6: late payment, duplicate, amount mismatch).
+  SYSTEM
+  /// Requested by staff in the admin (M7).
+  STAFF
+  /// Made in the gateway's dashboard and recorded from its webhook (M7).
+  DASHBOARD
+
+  @@map("refund_kind")
+}
+
 model Refund {
-  id              String       @id @default(cuid())
-  orderId         String       @map("order_id")
-  paymentId       String       @map("payment_id")
-  status          RefundStatus @default(PENDING)
-  amountMinor     Int          @map("amount_minor")
-  currency        String       @default("USD") @db.VarChar(3)
-  reason          String?
-  gatewayRefundId String?      @map("gateway_refund_id")
-  createdAt       DateTime     @default(now()) @map("created_at")
-  updatedAt       DateTime     @updatedAt @map("updated_at")
+  id                   String       @id @default(cuid())
+  orderId              String       @map("order_id")
+  paymentId            String       @map("payment_id")
+  status               RefundStatus @default(PENDING)
+  amountMinor          Int          @map("amount_minor")
+  currency             String       @default("USD") @db.VarChar(3)
+  reason               String?
+  gatewayRefundId      String?      @map("gateway_refund_id")
+  /// M7: who asked for it.
+  kind                 RefundKind   @default(SYSTEM)
+  /// M7: the admin who requested a STAFF refund (a value, like audit_logs: no FK).
+  requestedById        String?      @map("requested_by_id")
+  note                 String?
+  /// M7: STAFF refunds only — `<order id>:<Idempotency-Key>`, so a retried request is one refund.
+  idempotencyKey       String?      @unique @map("idempotency_key")
+  /// M7: true when this refund gives back money the order was taxed on, so its Stripe Tax transaction must be reversed.
+  reversesTax          Boolean      @default(false) @map("reverses_tax")
+  /// M7: the tax provider's reversal record, written by the reconcile job.
+  taxReversalReference String?      @map("tax_reversal_reference")
+  createdAt            DateTime     @default(now()) @map("created_at")
+  updatedAt            DateTime     @updatedAt @map("updated_at")
 
   order   Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
   payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
@@ -997,7 +1036,33 @@ model Refund {
   @@index([orderId])
   @@index([paymentId])
   @@index([status, createdAt])
+  @@index([gatewayRefundId])
   @@map("refunds")
+}
+
+/// M7: a chargeback opened against one of our payments, mirrored from the
+/// gateway's webhooks. `status` is the gateway's own word (needs_response,
+/// under_review, won, lost, …).
+model PaymentDispute {
+  id               String    @id @default(cuid())
+  paymentId        String    @map("payment_id")
+  orderId          String    @map("order_id")
+  gatewayDisputeId String    @unique @map("gateway_dispute_id")
+  amountMinor      Int       @map("amount_minor")
+  currency         String    @default("USD") @db.VarChar(3)
+  reason           String?
+  status           String
+  closedAt         DateTime? @map("closed_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  payment Payment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  order   Order   @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([paymentId])
+  @@index([orderId])
+  @@index([status, createdAt])
+  @@map("payment_disputes")
 }
 
 // ---------------------------------------------------------------------------
@@ -1045,16 +1110,20 @@ model Checkout {
   shippingAddress Json?          @map("shipping_address")
   billingAddress  Json?          @map("billing_address")
   shippingRateId  String?        @map("shipping_rate_id")
+  /// M7: the discount code the shopper applied (validated on every quote and under lock at placement).
+  discountCodeId  String?        @map("discount_code_id")
   orderId         String?        @unique @map("order_id")
   createdAt       DateTime       @default(now()) @map("created_at")
   updatedAt       DateTime       @updatedAt @map("updated_at")
 
   cart         Cart                   @relation(fields: [cartId], references: [id], onDelete: Restrict)
   shippingRate ShippingRate?          @relation(fields: [shippingRateId], references: [id], onDelete: SetNull)
+  discountCode DiscountCode?          @relation(fields: [discountCodeId], references: [id], onDelete: SetNull)
   order        Order?                 @relation(fields: [orderId], references: [id], onDelete: Restrict)
   reservations InventoryReservation[]
 
   @@index([shippingRateId])
+  @@index([discountCodeId])
   @@index([status, updatedAt])
   @@map("checkouts")
 }
@@ -1128,4 +1197,127 @@ model ShippingRate {
 
   @@index([isActive, position])
   @@map("shipping_rates")
+}
+
+// ---------------------------------------------------------------------------
+// M7 — discounts, transactional email, customer tokens
+// ---------------------------------------------------------------------------
+
+enum DiscountKind {
+  /// `value` is basis points of the merchandise subtotal (1000 = 10%).
+  PERCENTAGE
+  /// `value` is minor units off the merchandise subtotal, never below zero.
+  FIXED
+
+  @@map("discount_kind")
+}
+
+/// ADR 0002 v1: basic codes only — percentage or fixed, a usage limit, a date
+/// window, a minimum subtotal. One code per order; no stacking. Never deleted
+/// once used (orders keep a snapshot of the code anyway): deactivate instead.
+model DiscountCode {
+  id               String       @id @default(cuid())
+  /// Stored upper case; matched case-insensitively by upper-casing the input.
+  code             String       @unique
+  description      String?
+  kind             DiscountKind
+  value            Int
+  currency         String       @default("USD") @db.VarChar(3)
+  minSubtotalMinor Int?         @map("min_subtotal_minor")
+  /// Orders that may use it; null = unlimited. Counted from redemptions of orders that are not cancelled.
+  usageLimit       Int?         @map("usage_limit")
+  startsAt         DateTime?    @map("starts_at")
+  endsAt           DateTime?    @map("ends_at")
+  isActive         Boolean      @default(true) @map("is_active")
+  createdAt        DateTime     @default(now()) @map("created_at")
+  updatedAt        DateTime     @updatedAt @map("updated_at")
+
+  redemptions DiscountRedemption[]
+  checkouts   Checkout[]
+
+  @@index([isActive])
+  @@map("discount_codes")
+}
+
+/// One per order that used a code, written in the order's transaction under
+/// the code's row lock (so a usage limit can't be overrun by a race).
+model DiscountRedemption {
+  id             String   @id @default(cuid())
+  discountCodeId String   @map("discount_code_id")
+  orderId        String   @unique @map("order_id")
+  amountMinor    Int      @map("amount_minor")
+  currency       String   @default("USD") @db.VarChar(3)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  discountCode DiscountCode @relation(fields: [discountCodeId], references: [id], onDelete: Restrict)
+  order        Order        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([discountCodeId])
+  @@map("discount_redemptions")
+}
+
+enum EmailStatus {
+  PENDING
+  SENT
+  FAILED
+
+  @@map("email_status")
+}
+
+/// Transactional email outbox (M7). A row is written in the same transaction
+/// as the change it reports (order paid, shipment shipped, refund requested…);
+/// the `email.send` job delivers it through the Mailer with `dedupe_key` as
+/// the provider's idempotency key. Never sent from a request.
+model EmailOutbox {
+  id                String      @id @default(cuid())
+  /// order_confirmation, supplier_order, shipment_shipped, refund_issued, password_reset, email_verification, alert
+  kind              String
+  /// One row per logical email: a replayed cause writes nothing new.
+  dedupeKey         String      @unique @map("dedupe_key")
+  toAddress         String      @map("to_address")
+  subject           String
+  /// Null once a sensitive email (it carried a one-time token) has been sent.
+  textBody          String?     @map("text_body")
+  htmlBody          String?     @map("html_body")
+  /// Clear the bodies after sending: they contain a bearer token.
+  sensitive         Boolean     @default(false)
+  orderId           String?     @map("order_id")
+  status            EmailStatus @default(PENDING)
+  attempts          Int         @default(0)
+  nextAttemptAt     DateTime    @default(now()) @map("next_attempt_at")
+  lastError         String?     @map("last_error")
+  providerMessageId String?     @map("provider_message_id")
+  sentAt            DateTime?   @map("sent_at")
+  createdAt         DateTime    @default(now()) @map("created_at")
+  updatedAt         DateTime    @updatedAt @map("updated_at")
+
+  @@index([status, nextAttemptAt])
+  @@index([orderId])
+  @@map("email_outbox")
+}
+
+enum CustomerTokenPurpose {
+  PASSWORD_RESET
+  EMAIL_VERIFICATION
+
+  @@map("customer_token_purpose")
+}
+
+/// Single-use emailed tokens. Only the SHA-256 of the token is stored, as
+/// with sessions: a leaked table yields nothing usable.
+model CustomerToken {
+  id         String               @id @default(cuid())
+  customerId String               @map("customer_id")
+  purpose    CustomerTokenPurpose
+  tokenHash  String               @unique @map("token_hash")
+  expiresAt  DateTime             @map("expires_at")
+  usedAt     DateTime?            @map("used_at")
+  createdAt  DateTime             @default(now()) @map("created_at")
+  updatedAt  DateTime             @updatedAt @map("updated_at")
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, purpose])
+  @@map("customer_tokens")
 }

@@ -304,15 +304,18 @@ The order is now `PAID`, its reservations `COMMITTED`, and the ledger shows a
 
 ## Known gaps, deliberately deferred
 
-- **Staff refunds, partial refunds, refund-and-restock** — M7 (refunds/RMA).
-  So is reversing a Stripe Tax transaction when an order is refunded.
-- **Refunds made in the Stripe dashboard** are acknowledged as
-  `unknown_refund` and not mirrored; do refunds through the admin (M7).
-- **Disputes / chargebacks** (`charge.dispute.*`) are acknowledged, not acted
-  on. Rare at this volume; M7 or the pre-launch pass.
-- **Confirmation email and supplier notification** bind to `order.paid` in M7
-  (Resend).
-- **Discount codes** still have no home (`orders.discount_minor` = 0) — M7.
+- ~~Staff refunds, partial refunds, refund-and-restock, Stripe Tax
+  reversals~~ — done in M7 ([orders.md](orders.md#refunds)). Line-level
+  returns (restock part of a shipped order) are still not built.
+- ~~Refunds made in the Stripe dashboard~~ — M7 records them as `DASHBOARD`
+  refunds from `refund.created/updated`.
+- ~~Disputes~~ — M7 mirrors `charge.dispute.*` into `payment_disputes` and
+  emails an alert; responding still happens in the Stripe dashboard.
+- ~~Confirmation email and supplier notification~~ — M7, on `order.paid`.
+- ~~Discount codes~~ — M7.
+- **Webhook events to add in the Stripe dashboard for M7:** `refund.created`,
+  `charge.dispute.created`, `charge.dispute.updated`, `charge.dispute.closed`,
+  `charge.dispute.funds_withdrawn`, `charge.dispute.funds_reinstated`.
 - **Products have no tax code**; Stripe uses the account default. Add a
   per-product tax code if non-taxable items (e.g. some services) ever appear.
 - **The storefront payment page** (Stripe.js Payment Element) is M8.
