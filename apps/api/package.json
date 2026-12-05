@@ -10,15 +10,21 @@
     "lint": "eslint src"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1103.0",
+    "@aws-sdk/s3-request-presigner": "^3.1103.0",
     "@nestjs/common": "^11.0.0",
     "@nestjs/core": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
     "@pgautohub/db": "workspace:*",
     "@pgautohub/shared": "workspace:*",
+    "bullmq": "^6.0.8",
     "cookie-parser": "^1.4.7",
+    "csv-parse": "^7.0.2",
+    "csv-stringify": "^6.8.3",
     "ioredis": "^6.0.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.0",
+    "sharp": "^0.35.3",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -28,6 +34,7 @@
     "@swc/core": "^1.15.47",
     "@types/cookie-parser": "^1.4.10",
     "@types/express": "^5.0.6",
+    "@types/multer": "^2.2.0",
     "@types/node": "^24.0.0",
     "@types/supertest": "^7.2.1",
     "supertest": "^7.2.2",

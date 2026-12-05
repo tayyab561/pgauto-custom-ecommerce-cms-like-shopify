@@ -4,7 +4,7 @@ Status: complete. Schema lives in
 [packages/db/prisma/schema.prisma](../../packages/db/prisma/schema.prisma);
 migrations in `packages/db/prisma/migrations/`.
 
-31 tables. Every rule in this document is enforced by
+34 tables. Every rule in this document is enforced by
 [`src/schema.test.ts`](../../packages/db/src/schema.test.ts), which introspects
 the real Postgres schema rather than the Prisma file — a future migration that
 breaks a convention fails the suite.
@@ -26,6 +26,8 @@ erDiagram
     product_option_values ||--o{ variant_option_values : ""
     products ||--o{ product_images : "shows"
     variants ||--o{ product_images : "shows"
+    media_assets ||--o{ product_images : "placed as"
+    media_assets ||--o{ media_derivatives : "resized into"
     products ||--o{ product_tags : ""
     tags ||--o{ product_tags : ""
     collections ||--o{ collection_products : ""
@@ -115,6 +117,17 @@ erDiagram
         json after
         string ip
     }
+    import_runs {
+        string id PK
+        enum status "ANALYZING to APPLIED"
+        string storage_key "uploaded CSV in S3"
+        int create_count
+        int update_count
+        int error_count
+        json report "per-row dry-run result"
+        string actor_id "no FK, as audit_logs"
+        datetime applied_at
+    }
 ```
 
 `audit_logs` has no foreign key to `admin_users` on purpose: the trail must
@@ -122,6 +135,11 @@ remain readable after an actor is deleted, so the actor's id and email are
 recorded as values rather than as a reference. `admin_users` holds identity
 only — sessions live in Redis (ADR 0003), which is what makes revocation
 immediate.
+
+`import_runs` stands alone for the same reason. A CSV import is analyzed
+first (a dry run that writes only the `report`), and applied only on an
+explicit second request. The row is the record of what was previewed and who
+applied it, so it must outlive both the actor and any product it touched.
 
 ## Design decisions
 

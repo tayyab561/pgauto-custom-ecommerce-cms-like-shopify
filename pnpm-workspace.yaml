@@ -6,5 +6,6 @@ allowBuilds:
   '@prisma/engines': true
   '@swc/core': true
   esbuild: true
+  msgpackr-extract: true
   prisma: true
   sharp: true

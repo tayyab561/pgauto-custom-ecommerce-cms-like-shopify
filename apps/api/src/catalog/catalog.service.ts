@@ -1,5 +1,6 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import type { Actor, UpdateVariantPriceInput } from '@pgautohub/shared';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import type { Actor, UpdateVariantInput, UpdateVariantPriceInput } from '@pgautohub/shared';
+import { marginMinor, marginPercent } from '@pgautohub/shared';
 import { PrismaService } from '../common/prisma.service';
 import { AuthzService } from '../common/authz.service';
 import { DomainEventsService } from '../common/domain-events.service';
@@ -54,6 +55,83 @@ export class CatalogService {
     this.authz.require(actor, 'product:read');
     const variant = await this.prisma.variant.findUnique({ where: { id: variantId } });
     if (!variant) throw new NotFoundException('Variant not found');
-    return variant;
+    return {
+      ...variant,
+      marginMinor: marginMinor(variant.priceMinor, variant.costMinor),
+      marginPercent: marginPercent(variant.priceMinor, variant.costMinor),
+    };
+  }
+
+  /** Full variant edit. Price-only changes should use updateVariantPrice. */
+  async updateVariant(actor: Actor, variantId: string, input: UpdateVariantInput) {
+    this.authz.require(actor, 'product:write');
+
+    const before = await this.prisma.variant.findUnique({ where: { id: variantId } });
+    if (!before) throw new NotFoundException('Variant not found');
+
+    if (input.sku && input.sku !== before.sku) {
+      const clash = await this.prisma.variant.findUnique({ where: { sku: input.sku } });
+      if (clash) throw new BadRequestException(`SKU ${input.sku} is already in use`);
+    }
+
+    const after = await this.prisma.variant.update({
+      where: { id: variantId },
+      data: {
+        ...(input.sku !== undefined ? { sku: input.sku } : {}),
+        ...(input.barcode !== undefined ? { barcode: input.barcode ?? null } : {}),
+        ...(input.gtin !== undefined ? { gtin: input.gtin ?? null } : {}),
+        ...(input.mpn !== undefined ? { mpn: input.mpn ?? null } : {}),
+        ...(input.priceMinor !== undefined ? { priceMinor: input.priceMinor } : {}),
+        ...(input.compareAtMinor !== undefined
+          ? { compareAtMinor: input.compareAtMinor ?? null }
+          : {}),
+        ...(input.costMinor !== undefined ? { costMinor: input.costMinor ?? null } : {}),
+        ...(input.weightGrams !== undefined ? { weightGrams: input.weightGrams ?? null } : {}),
+        ...(input.lengthMm !== undefined ? { lengthMm: input.lengthMm ?? null } : {}),
+        ...(input.widthMm !== undefined ? { widthMm: input.widthMm ?? null } : {}),
+        ...(input.heightMm !== undefined ? { heightMm: input.heightMm ?? null } : {}),
+      },
+    });
+
+    const tracked = [
+      'sku',
+      'barcode',
+      'gtin',
+      'mpn',
+      'priceMinor',
+      'compareAtMinor',
+      'costMinor',
+      'weightGrams',
+      'lengthMm',
+      'widthMm',
+      'heightMm',
+    ] as const;
+    const changed = tracked.filter((key) => before[key] !== after[key]);
+
+    await this.audit.record({
+      actor,
+      action: 'variant.updated',
+      subjectType: 'variant',
+      subjectId: variantId,
+      before: Object.fromEntries(changed.map((key) => [key, before[key]])),
+      after: Object.fromEntries(changed.map((key) => [key, after[key]])),
+    });
+    this.events.emit('variant.updated', { variantId, sku: after.sku, changed: [...changed] });
+
+    if (changed.includes('priceMinor')) {
+      this.events.emit('variant.price_changed', {
+        variantId,
+        sku: after.sku,
+        beforeMinor: before.priceMinor,
+        afterMinor: after.priceMinor,
+        currency: after.currency,
+      });
+    }
+
+    return {
+      ...after,
+      marginMinor: marginMinor(after.priceMinor, after.costMinor),
+      marginPercent: marginPercent(after.priceMinor, after.costMinor),
+    };
   }
 }

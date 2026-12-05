@@ -1,7 +1,9 @@
 import { Body, Controller, Get, Param, Patch, UseGuards } from '@nestjs/common';
 import {
   updateVariantPriceSchema,
+  updateVariantSchema,
   type Actor,
+  type UpdateVariantInput,
   type UpdateVariantPriceInput,
 } from '@pgautohub/shared';
 import { ZodBody } from '../common/zod-body.pipe';
@@ -29,5 +31,15 @@ export class CatalogController {
     @Body(new ZodBody(updateVariantPriceSchema)) body: UpdateVariantPriceInput,
   ) {
     return this.catalog.updateVariantPrice(actor, id, body);
+  }
+
+  @Patch(':id')
+  @RequirePermission('product:write')
+  update(
+    @CurrentActor() actor: Actor,
+    @Param('id') id: string,
+    @Body(new ZodBody(updateVariantSchema)) body: UpdateVariantInput,
+  ) {
+    return this.catalog.updateVariant(actor, id, body);
   }
 }

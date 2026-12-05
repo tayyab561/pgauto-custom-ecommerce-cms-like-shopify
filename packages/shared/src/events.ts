@@ -25,6 +25,16 @@ export interface DomainEventMap {
     afterMinor: number;
     currency: string;
   };
+  'product.created': { productId: string; handle: string; variantCount: number };
+  'product.updated': { productId: string; handle: string; changed: string[] };
+  'product.deleted': { productId: string; handle: string };
+  'product.status_changed': { productId: string; from: string; to: string };
+  'variant.updated': { variantId: string; sku: string; changed: string[] };
+  'media.uploaded': { mediaAssetId: string; filename: string; bytes: number };
+  'media.derivatives_ready': { mediaAssetId: string; derivativeCount: number };
+  'media.deleted': { mediaAssetId: string };
+  'import.analyzed': { importRunId: string; totalRows: number; errorCount: number };
+  'import.applied': { importRunId: string; createCount: number; updateCount: number };
 }
 
 export type DomainEventName = keyof DomainEventMap;

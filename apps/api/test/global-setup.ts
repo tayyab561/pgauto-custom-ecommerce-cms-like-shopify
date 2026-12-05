@@ -13,7 +13,9 @@ import { PrismaClient } from '@pgautohub/db';
 
 const DEV_URL = 'postgresql://pgautohub:pgautohub_dev@localhost:5432/pgautohub';
 const TEST_DB = 'pgautohub_test';
-const TEST_REDIS_URL = 'redis://localhost:6379/15';
+// Overridable so the suite can run against containers on another machine.
+// Whatever the host, it must stay on database 15: resetTestRedis deletes keys.
+const TEST_REDIS_URL = process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/15';
 
 function swapDatabase(url: string, name: string): string {
   return url.replace(/\/([^/?]+)(\?|$)/, `/${name}$2`);
@@ -25,6 +27,11 @@ export async function setup(): Promise<void> {
 
   if (!url.includes(`/${TEST_DB}`)) {
     throw new Error(`Refusing to run: test URL does not target ${TEST_DB} (got ${url})`);
+  }
+  if (!/\/15$/.test(TEST_REDIS_URL)) {
+    throw new Error(
+      `Refusing to run: TEST_REDIS_URL must use Redis database 15 (got ${TEST_REDIS_URL})`,
+    );
   }
 
   const admin = new PrismaClient({ datasources: { db: { url: swapDatabase(base, 'postgres') } } });
@@ -58,4 +65,8 @@ export async function setup(): Promise<void> {
   process.env.DATABASE_URL = url;
   process.env.TEST_DATABASE_URL = url;
   process.env.REDIS_URL = TEST_REDIS_URL;
+  // Lets tests count statements, which is how N+1 regressions are caught.
+  process.env.PRISMA_LOG_QUERIES = '1';
+  // Isolated bucket so tests never write into development media.
+  process.env.S3_BUCKET = process.env.S3_BUCKET ?? 'pgautohub-test';
 }
