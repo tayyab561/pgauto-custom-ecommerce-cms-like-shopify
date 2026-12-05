@@ -68,6 +68,11 @@ async function reset(): Promise<void> {
   await prisma.inventoryLevel.deleteMany();
   await prisma.inventoryItem.deleteMany();
   await prisma.supplierProduct.deleteMany();
+  // Sync history goes with the dev data it describes. inventory_ledger_entries
+  // is append-only by trigger and is deliberately NOT cleared: it has no
+  // foreign keys, so old rows simply refer to ids that no longer exist.
+  await prisma.supplierSyncRun.deleteMany();
+  await prisma.supplierMappingProfile.deleteMany();
   await prisma.supplier.deleteMany();
   await prisma.location.deleteMany();
   await prisma.collectionProduct.deleteMany();
@@ -88,14 +93,6 @@ async function reset(): Promise<void> {
 async function main(): Promise<void> {
   await reset();
 
-  // --- Locations (two dropship supplier warehouses) ---
-  const fl = await prisma.location.create({
-    data: { code: 'FL', name: 'Florida Warehouse (RimSource)' },
-  });
-  const tx = await prisma.location.create({
-    data: { code: 'TX', name: 'Texas Warehouse (AutoCare Supply)' },
-  });
-
   // --- Suppliers ---
   const rimSource = await prisma.supplier.create({
     data: {
@@ -106,6 +103,41 @@ async function main(): Promise<void> {
   });
   const autoCare = await prisma.supplier.create({
     data: { code: 'AUTOCARE', name: 'AutoCare Supply Co', contactEmail: 'sales@autocare.example' },
+  });
+
+  // --- Locations (two dropship supplier warehouses, each owned by its supplier) ---
+  const fl = await prisma.location.create({
+    data: { code: 'FL', name: 'Florida Warehouse (RimSource)', supplierId: rimSource.id },
+  });
+  const tx = await prisma.location.create({
+    data: { code: 'TX', name: 'Texas Warehouse (AutoCare Supply)', supplierId: autoCare.id },
+  });
+
+  // --- Supplier mapping profiles (M4; shape validated by supplierProfileConfigSchema) ---
+  // RimSource sends one row per part with a qty column per warehouse, costs in
+  // dollars, and SKUs that are ours with an "RS-" prefix.
+  await prisma.supplierMappingProfile.create({
+    data: {
+      supplierId: rimSource.id,
+      config: {
+        format: 'rimsource-wide-v1',
+        locations: { fl: 'FL' },
+        skuFallback: { stripPrefix: 'RS-' },
+        excludeSkus: [],
+      },
+    },
+  });
+  // AutoCare sends one row per part per warehouse with costs in cents.
+  await prisma.supplierMappingProfile.create({
+    data: {
+      supplierId: autoCare.id,
+      config: {
+        format: 'autocare-long-v1',
+        locations: { DAL: 'TX' },
+        skuFallback: {},
+        excludeSkus: [],
+      },
+    },
   });
 
   // --- Brands ---
@@ -328,6 +360,29 @@ async function main(): Promise<void> {
     });
   }
 
+  // --- Opening balances: current stock must be derivable from the ledger (M4) ---
+  const levels = await prisma.inventoryLevel.findMany({
+    include: {
+      location: { select: { code: true } },
+      inventoryItem: { select: { variant: { select: { id: true, sku: true } } } },
+    },
+  });
+  await prisma.inventoryLedgerEntry.createMany({
+    data: levels.map((level) => ({
+      inventoryItemId: level.inventoryItemId,
+      variantId: level.inventoryItem.variant.id,
+      sku: level.inventoryItem.variant.sku,
+      locationId: level.locationId,
+      locationCode: level.location.code,
+      delta: level.onHand,
+      onHandAfter: level.onHand,
+      reason: 'OPENING' as const,
+      note: 'seed opening balance',
+      actorType: 'SYSTEM' as const,
+      actorEmail: 'system:seed',
+    })),
+  });
+
   // --- Collections (manual) ---
   await prisma.collection.create({
     data: {
@@ -357,6 +412,7 @@ async function main(): Promise<void> {
     supplierProducts: await prisma.supplierProduct.count(),
     locations: await prisma.location.count(),
     suppliers: await prisma.supplier.count(),
+    mappingProfiles: await prisma.supplierMappingProfile.count(),
     categories: await prisma.category.count(),
     collections: await prisma.collection.count(),
   };

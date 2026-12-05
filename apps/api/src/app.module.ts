@@ -5,6 +5,7 @@ import { AuditModule } from './audit/audit.module';
 import { AuthModule } from './auth/auth.module';
 import { CatalogModule } from './catalog/catalog.module';
 import { MediaModule } from './media/media.module';
+import { InventoryModule } from './inventory/inventory.module';
 import { JobsModule } from './jobs/jobs.module';
 
 @Module({
@@ -14,6 +15,7 @@ import { JobsModule } from './jobs/jobs.module';
     AuthModule,
     CatalogModule,
     MediaModule,
+    InventoryModule,
     JobsModule,
     HealthModule,
   ],

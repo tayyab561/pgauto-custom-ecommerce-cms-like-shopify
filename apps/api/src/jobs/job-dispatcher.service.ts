@@ -3,6 +3,8 @@ import { JOB_NAMES, isJobName, parseJobPayload } from '@pgautohub/shared';
 import { MediaService } from '../media/media.service';
 import { ImportService } from '../catalog/import.service';
 import { JobActorService } from '../common/job-actor.service';
+import { AvailabilityService } from '../inventory/availability.service';
+import { SupplierSyncService } from '../inventory/supplier-sync.service';
 
 /**
  * Routes a queued job to the service that does the work.
@@ -17,6 +19,8 @@ export class JobDispatcherService {
     private readonly media: MediaService,
     private readonly imports: ImportService,
     private readonly jobActors: JobActorService,
+    private readonly availability: AvailabilityService,
+    private readonly supplierSync: SupplierSyncService,
   ) {}
 
   async dispatch(jobName: string, data: unknown): Promise<unknown> {
@@ -49,6 +53,41 @@ export class JobDispatcherService {
         }
         const run = await this.imports.apply(importRunId, actor);
         return { createCount: run.createCount, updateCount: run.updateCount };
+      }
+      case JOB_NAMES.refreshAvailability: {
+        const scope = parseJobPayload(jobName, data);
+        return this.availability.refresh(scope);
+      }
+      case JOB_NAMES.analyzeSupplierSync: {
+        const { syncRunId } = parseJobPayload(jobName, data);
+        const run = await this.supplierSync.analyze(syncRunId);
+        return { status: run.status, changedCount: run.changedCount, errorCount: run.errorCount };
+      }
+      case JOB_NAMES.applySupplierSync: {
+        const { syncRunId, actorId } = parseJobPayload(jobName, data);
+        // As import apply: the requester's current role decides, and the
+        // service re-checks supplier:sync.
+        let actor;
+        try {
+          actor = await this.jobActors.resolve(actorId, 'supplier-sync-worker');
+        } catch (err) {
+          await this.supplierSync.markFailed(syncRunId, String(err));
+          throw err;
+        }
+        const run = await this.supplierSync.apply(syncRunId, actor);
+        return { status: run.status, changedCount: run.changedCount };
+      }
+      case JOB_NAMES.rollbackSupplierSync: {
+        const { syncRunId, actorId } = parseJobPayload(jobName, data);
+        let actor;
+        try {
+          actor = await this.jobActors.resolve(actorId, 'supplier-sync-worker');
+        } catch (err) {
+          await this.supplierSync.abandonRollback(syncRunId, String(err));
+          throw err;
+        }
+        const run = await this.supplierSync.rollback(syncRunId, actor);
+        return { status: run.status };
       }
     }
   }

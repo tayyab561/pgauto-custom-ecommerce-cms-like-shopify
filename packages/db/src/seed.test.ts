@@ -63,6 +63,41 @@ describe('seed data', () => {
     }
   });
 
+  it('gives every warehouse an owning supplier, and every supplier a profile for its own', async () => {
+    const locations = await prisma.location.findMany({
+      select: { code: true, supplier: { select: { code: true } } },
+    });
+    expect(Object.fromEntries(locations.map((l) => [l.code, l.supplier?.code]))).toEqual({
+      FL: 'RIMSOURCE',
+      TX: 'AUTOCARE',
+    });
+
+    const suppliers = await prisma.supplier.findMany({
+      include: { mappingProfile: true, locations: { select: { code: true } } },
+    });
+    for (const supplier of suppliers) {
+      const config = supplier.mappingProfile?.config as { locations: Record<string, string> };
+      const owned = supplier.locations.map((l) => l.code);
+      expect(Object.values(config.locations).every((code) => owned.includes(code))).toBe(true);
+    }
+  });
+
+  it('records an opening ledger balance equal to every seeded level', async () => {
+    const levels = await prisma.inventoryLevel.findMany({
+      select: { inventoryItemId: true, locationId: true, onHand: true },
+    });
+    const sums = await prisma.inventoryLedgerEntry.groupBy({
+      by: ['inventoryItemId', 'locationId'],
+      where: { inventoryItemId: { in: levels.map((l) => l.inventoryItemId) } },
+      _sum: { delta: true },
+    });
+    const byKey = new Map(sums.map((s) => [`${s.inventoryItemId}:${s.locationId}`, s._sum.delta]));
+    const drifted = levels.filter(
+      (l) => byKey.get(`${l.inventoryItemId}:${l.locationId}`) !== l.onHand,
+    );
+    expect(drifted).toEqual([]);
+  });
+
   it('leaves some supplier rows without an MPN to exercise fallback matching', async () => {
     const withoutMpn = await prisma.supplierProduct.count({ where: { supplierMpn: null } });
     expect(withoutMpn).toBeGreaterThan(0);

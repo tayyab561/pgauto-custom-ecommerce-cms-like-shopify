@@ -12,7 +12,8 @@ import { QueueService } from './common/queue.service';
  * Queue worker entrypoint (ADR 0001: same codebase, separate process).
  *
  * Runs the work that must never occupy a web request — image derivative
- * generation, CSV import analysis/apply, and scheduled cleanup. It boots the
+ * generation, CSV import analysis/apply, supplier sync (dry run, apply,
+ * rollback), availability refresh, and scheduled cleanup. It boots the
  * full Nest application context so jobs use exactly the same services,
  * permission checks, and audit trail as HTTP callers. Payload validation and
  * actor resolution live in JobDispatcherService.
@@ -33,7 +34,12 @@ async function bootstrap(): Promise<void> {
   // VPS, so parallelism here would starve the web process.
   const options = { connection, concurrency: 1 };
 
-  const workers = [QUEUE_NAMES.media, QUEUE_NAMES.imports].map(
+  const workers = [
+    QUEUE_NAMES.media,
+    QUEUE_NAMES.imports,
+    QUEUE_NAMES.inventory,
+    QUEUE_NAMES.supplierSync,
+  ].map(
     (queueName) =>
       new Worker(queueName, async (job) => dispatcher.dispatch(job.name, job.data), options),
   );
@@ -58,6 +64,19 @@ async function bootstrap(): Promise<void> {
     JOB_NAMES.cleanupOrphans,
     { olderThanHours, dryRun: false },
   );
+
+  // Availability safety net (M4): targeted refreshes are queued on every
+  // stock/price/status change; this full rebuild every 15 minutes repairs
+  // anything a lost enqueue missed. One more runs now, so a fresh deploy or
+  // a re-seeded database has snapshots before the first quarter-hour.
+  await queues.schedule(
+    QUEUE_NAMES.inventory,
+    'availability-full-refresh',
+    { pattern: '*/15 * * * *' },
+    JOB_NAMES.refreshAvailability,
+    {},
+  );
+  await queues.enqueue(QUEUE_NAMES.inventory, JOB_NAMES.refreshAvailability, {});
 
   logger.log(`Worker ready. Queues: ${Object.values(QUEUE_NAMES).join(', ')}`);
 

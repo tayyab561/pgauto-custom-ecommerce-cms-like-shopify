@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { add, CurrencyMismatchError, format, money, multiply } from './money';
+import {
+  add,
+  changeBasisPoints,
+  CurrencyMismatchError,
+  format,
+  money,
+  multiply,
+  parseDecimalToMinor,
+} from './money';
 
 describe('money', () => {
   it('adds amounts in the same currency', () => {
@@ -20,5 +28,35 @@ describe('money', () => {
 
   it('formats USD from minor units', () => {
     expect(format(money(99996))).toBe('$999.96');
+  });
+});
+
+describe('parseDecimalToMinor', () => {
+  it.each([
+    ['123.45', 12345],
+    ['7', 700],
+    ['0.5', 50],
+    ['$1,299.50', 129950],
+    [' 10.10 ', 1010],
+  ])('reads %s exactly', (raw, minor) => {
+    expect(parseDecimalToMinor(raw)).toBe(minor);
+  });
+
+  it.each(['12.345', '-5', 'abc', '', '1,23', '1e3', '0x10'])('refuses %s', (raw) => {
+    expect(parseDecimalToMinor(raw)).toBeNull();
+  });
+
+  it('never goes through a float (0.29 * 100 is 28.999…)', () => {
+    expect(parseDecimalToMinor('0.29')).toBe(29);
+    expect(parseDecimalToMinor('1.15')).toBe(115);
+  });
+});
+
+describe('changeBasisPoints', () => {
+  it('measures relative change in integer basis points', () => {
+    expect(changeBasisPoints(1000, 1500)).toBe(5000);
+    expect(changeBasisPoints(1000, 400)).toBe(6000);
+    expect(changeBasisPoints(1000, 1000)).toBe(0);
+    expect(changeBasisPoints(0, 1)).toBe(Number.MAX_SAFE_INTEGER);
   });
 });

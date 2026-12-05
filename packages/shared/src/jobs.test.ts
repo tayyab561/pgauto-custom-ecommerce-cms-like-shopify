@@ -73,3 +73,44 @@ describe('parseJobPayload', () => {
     expect(isJobName('toString')).toBe(false);
   });
 });
+
+describe('M4 job payloads', () => {
+  it('accepts sync and availability payloads', () => {
+    expect(parseJobPayload(JOB_NAMES.analyzeSupplierSync, { syncRunId: 'r1' })).toEqual({
+      syncRunId: 'r1',
+    });
+    expect(parseJobPayload(JOB_NAMES.refreshAvailability, {})).toEqual({});
+    expect(parseJobPayload(JOB_NAMES.refreshAvailability, { variantIds: ['v1'] })).toEqual({
+      variantIds: ['v1'],
+    });
+  });
+
+  it('refuses a sync apply or rollback payload that carries authority or flags', () => {
+    expect(() =>
+      parseJobPayload(JOB_NAMES.applySupplierSync, {
+        syncRunId: 'r1',
+        actorId: 'a1',
+        role: 'OWNER',
+      }),
+    ).toThrow(InvalidJobPayloadError);
+    // There is no way to ask the worker to skip the anomaly halt.
+    expect(() =>
+      parseJobPayload(JOB_NAMES.applySupplierSync, {
+        syncRunId: 'r1',
+        actorId: 'a1',
+        skipAnomalyCheck: true,
+      }),
+    ).toThrow(InvalidJobPayloadError);
+    expect(() => parseJobPayload(JOB_NAMES.rollbackSupplierSync, { syncRunId: 'r1' })).toThrow(
+      /actorId/,
+    );
+  });
+
+  it('caps refresh batches', () => {
+    expect(() =>
+      parseJobPayload(JOB_NAMES.refreshAvailability, {
+        variantIds: Array.from({ length: 1001 }, (_, i) => `v${i}`),
+      }),
+    ).toThrow(InvalidJobPayloadError);
+  });
+});

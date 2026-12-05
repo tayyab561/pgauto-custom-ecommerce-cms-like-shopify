@@ -11,3 +11,6 @@ export * from './auth/base32';
 export * from './auth/totp';
 export * from './auth/permissions';
 export * from './schemas/auth';
+export * from './inventory/availability';
+export * from './inventory/supplier-profiles';
+export * from './schemas/inventory';

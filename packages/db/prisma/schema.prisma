@@ -239,6 +239,7 @@ model Variant {
   optionValues     VariantOptionValue[]
   images           ProductImage[]
   inventoryItem    InventoryItem?
+  availability     VariantAvailability?
   supplierProducts SupplierProduct[]
   cartLines        CartLine[]
   orderLines       OrderLine[]
@@ -421,22 +422,22 @@ enum ImportStatus {
 // A CSV import always produces a dry-run preview first; nothing is written
 // until the operator applies it. `report` holds per-row outcomes and errors.
 model ImportRun {
-  id           String       @id @default(cuid())
-  kind         String       @default("products")
-  status       ImportStatus @default(ANALYZING)
-  filename     String
-  storageKey   String       @map("storage_key")
-  totalRows    Int          @default(0) @map("total_rows")
-  createCount  Int          @default(0) @map("create_count")
-  updateCount  Int          @default(0) @map("update_count")
-  errorCount   Int          @default(0) @map("error_count")
-  report       Json?
-  failureNote  String?      @map("failure_note")
-  actorId      String?      @map("actor_id")
-  actorEmail   String?      @map("actor_email")
-  appliedAt    DateTime?    @map("applied_at")
-  createdAt    DateTime     @default(now()) @map("created_at")
-  updatedAt    DateTime     @updatedAt @map("updated_at")
+  id          String       @id @default(cuid())
+  kind        String       @default("products")
+  status      ImportStatus @default(ANALYZING)
+  filename    String
+  storageKey  String       @map("storage_key")
+  totalRows   Int          @default(0) @map("total_rows")
+  createCount Int          @default(0) @map("create_count")
+  updateCount Int          @default(0) @map("update_count")
+  errorCount  Int          @default(0) @map("error_count")
+  report      Json?
+  failureNote String?      @map("failure_note")
+  actorId     String?      @map("actor_id")
+  actorEmail  String?      @map("actor_email")
+  appliedAt   DateTime?    @map("applied_at")
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
 
   @@index([status, createdAt])
   @@map("import_runs")
@@ -446,17 +447,24 @@ model ImportRun {
 // Inventory & suppliers
 // ---------------------------------------------------------------------------
 
+// A warehouse. In this dropship business every warehouse belongs to one
+// supplier (M4): a supplier's sync may only write stock at locations whose
+// supplier_id is that supplier, which is half of what keeps supplier A's file
+// away from supplier B's stock. Nullable for a future self-run warehouse.
 model Location {
-  id        String   @id @default(cuid())
-  code      String   @unique
-  name      String
-  isActive  Boolean  @default(true) @map("is_active")
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt @map("updated_at")
+  id         String   @id @default(cuid())
+  code       String   @unique
+  name       String
+  supplierId String?  @map("supplier_id")
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
 
+  supplier        Supplier?        @relation(fields: [supplierId], references: [id], onDelete: SetNull)
   inventoryLevels InventoryLevel[]
   shipments       Shipment[]
 
+  @@index([supplierId])
   @@map("locations")
 }
 
@@ -471,6 +479,9 @@ model Supplier {
 
   supplierProducts SupplierProduct[]
   shipments        Shipment[]
+  locations        Location[]
+  mappingProfile   SupplierMappingProfile?
+  syncRuns         SupplierSyncRun[]
 
   @@map("suppliers")
 }
@@ -517,7 +528,9 @@ model InventoryItem {
   @@map("inventory_items")
 }
 
-// available = on_hand - reserved, always computed, never stored (no drift).
+// available = on_hand - reserved, always computed, never stored here (no
+// drift). The storefront/feed read the derived variant_availability snapshot.
+// CHECK constraints (migration inventory_and_supplier_sync) keep both >= 0.
 model InventoryLevel {
   id              String   @id @default(cuid())
   inventoryItemId String   @map("inventory_item_id")
@@ -533,6 +546,150 @@ model InventoryLevel {
   @@unique([inventoryItemId, locationId])
   @@index([locationId])
   @@map("inventory_levels")
+}
+
+// ---------------------------------------------------------------------------
+// Inventory ledger, supplier sync, availability  (M4 — docs/modules/inventory.md)
+// ---------------------------------------------------------------------------
+
+enum InventoryLedgerReason {
+  OPENING
+  ADJUSTMENT
+  SUPPLIER_SYNC
+  SYNC_ROLLBACK
+
+  @@map("inventory_ledger_reason")
+}
+
+// Every change to inventory_levels.on_hand is one row here, written in the
+// same transaction as the change. Append-only in the database (triggers reject
+// UPDATE/DELETE/TRUNCATE), so on_hand is always the sum of a level's deltas
+// and any sync run can be reversed with compensating rows.
+//
+// Like audit_logs it has no foreign keys on purpose: ids, sku and location
+// code are recorded as values so the history outlives a deleted variant, and
+// a cascade from the catalog can never collide with the append-only trigger.
+// One trigger does read other tables: a row carrying a sync_run_id must be at
+// a location owned by that run's supplier.
+model InventoryLedgerEntry {
+  id              String                @id @default(cuid())
+  inventoryItemId String                @map("inventory_item_id")
+  variantId       String                @map("variant_id")
+  sku             String
+  locationId      String                @map("location_id")
+  locationCode    String                @map("location_code")
+  delta           Int
+  onHandAfter     Int                   @map("on_hand_after")
+  reason          InventoryLedgerReason
+  syncRunId       String?               @map("sync_run_id")
+  reversesEntryId String?               @map("reverses_entry_id")
+  note            String?
+  actorType       ActorType             @map("actor_type")
+  actorId         String?               @map("actor_id")
+  actorEmail      String?               @map("actor_email")
+  createdAt       DateTime              @default(now()) @map("created_at")
+  updatedAt       DateTime              @updatedAt @map("updated_at")
+
+  @@index([inventoryItemId, locationId, createdAt])
+  @@index([variantId, createdAt])
+  @@index([syncRunId])
+  @@map("inventory_ledger_entries")
+}
+
+// How one supplier's file is read: which row schema (format), which file
+// warehouse maps to which of OUR locations (each must belong to this
+// supplier), the SKU fallback transform, and SKU exclusion rules. `config` is
+// validated by supplierProfileConfigSchema (packages/shared) on every write
+// and again on every read.
+model SupplierMappingProfile {
+  id         String   @id @default(cuid())
+  supplierId String   @unique @map("supplier_id")
+  config     Json
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+
+  @@map("supplier_mapping_profiles")
+}
+
+enum SupplierSyncStatus {
+  ANALYZING
+  PREVIEW_READY
+  HALTED
+  APPLYING
+  APPLIED
+  ROLLING_BACK
+  ROLLED_BACK
+  FAILED
+
+  @@map("supplier_sync_status")
+}
+
+// One uploaded supplier file and what became of it. Always a dry run first
+// (report = the diff); HALTED when an anomaly check trips, and a halted run
+// can never be applied. Restrict on supplier: a supplier with sync history is
+// deactivated, not deleted.
+model SupplierSyncRun {
+  id             String             @id @default(cuid())
+  supplierId     String             @map("supplier_id")
+  status         SupplierSyncStatus @default(ANALYZING)
+  filename       String
+  storageKey     String             @map("storage_key")
+  checksum       String
+  totalRows      Int                @default(0) @map("total_rows")
+  matchedCount   Int                @default(0) @map("matched_count")
+  unmatchedCount Int                @default(0) @map("unmatched_count")
+  changedCount   Int                @default(0) @map("changed_count")
+  excludedCount  Int                @default(0) @map("excluded_count")
+  errorCount     Int                @default(0) @map("error_count")
+  missingCount   Int                @default(0) @map("missing_count")
+  anomalies      Json?
+  report         Json?
+  failureNote    String?            @map("failure_note")
+  actorId        String?            @map("actor_id")
+  actorEmail     String?            @map("actor_email")
+  appliedAt      DateTime?          @map("applied_at")
+  rolledBackAt   DateTime?          @map("rolled_back_at")
+  createdAt      DateTime           @default(now()) @map("created_at")
+  updatedAt      DateTime           @updatedAt @map("updated_at")
+
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+
+  @@index([supplierId, createdAt])
+  @@index([status, createdAt])
+  @@map("supplier_sync_runs")
+}
+
+enum AvailabilityStatus {
+  IN_STOCK
+  OUT_OF_STOCK
+  UNAVAILABLE
+
+  @@map("availability_status")
+}
+
+// The materialized answer to "can this variant be bought, and for how much".
+// Written ONLY by AvailabilityService.refresh, which a BullMQ job runs after
+// stock/price/status changes and every 15 minutes in full. The storefront,
+// the GMC feed and cart validation read this row and nothing else, so they
+// cannot disagree. inventory_levels stays the source it is derived from.
+model VariantAvailability {
+  variantId         String             @id @map("variant_id")
+  status            AvailabilityStatus
+  availableQuantity Int                @map("available_quantity")
+  locations         Json
+  priceMinor        Int                @map("price_minor")
+  compareAtMinor    Int?               @map("compare_at_minor")
+  currency          String             @db.VarChar(3)
+  refreshedAt       DateTime           @map("refreshed_at")
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
+
+  variant Variant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@map("variant_availability")
 }
 
 // ---------------------------------------------------------------------------
@@ -671,7 +828,7 @@ model Order {
   createdAt       DateTime    @default(now()) @map("created_at")
   updatedAt       DateTime    @updatedAt @map("updated_at")
 
-  customer  Customer?  @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  customer  Customer?   @relation(fields: [customerId], references: [id], onDelete: SetNull)
   lines     OrderLine[]
   payments  Payment[]
   shipments Shipment[]

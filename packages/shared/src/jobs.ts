@@ -15,6 +15,8 @@ import { z } from 'zod';
 export const QUEUE_NAMES = {
   media: 'media',
   imports: 'imports',
+  inventory: 'inventory',
+  supplierSync: 'supplier-sync',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -24,6 +26,10 @@ export const JOB_NAMES = {
   cleanupOrphans: 'media.cleanup-orphans',
   analyzeImport: 'imports.analyze',
   applyImport: 'imports.apply',
+  refreshAvailability: 'inventory.refresh-availability',
+  analyzeSupplierSync: 'supplier-sync.analyze',
+  applySupplierSync: 'supplier-sync.apply',
+  rollbackSupplierSync: 'supplier-sync.rollback',
 } as const;
 
 const id = z.string().min(1).max(64);
@@ -60,11 +66,42 @@ export const applyImportJobSchema = z
   .strict();
 export type ApplyImportJob = z.infer<typeof applyImportJobSchema>;
 
+/**
+ * Rebuilds materialized availability. With neither list it rebuilds every
+ * variant (the 15-minute safety net); otherwise only the named variants and
+ * the variants of the named products. Lists are capped so one job stays small.
+ */
+export const refreshAvailabilityJobSchema = z
+  .object({
+    variantIds: z.array(id).max(1000).optional(),
+    productIds: z.array(id).max(1000).optional(),
+  })
+  .strict();
+export type RefreshAvailabilityJob = z.infer<typeof refreshAvailabilityJobSchema>;
+
+export const analyzeSupplierSyncJobSchema = z.object({ syncRunId: id }).strict();
+export type AnalyzeSupplierSyncJob = z.infer<typeof analyzeSupplierSyncJobSchema>;
+
+/** As applyImport: only *who* asked travels; the worker reloads their role. */
+export const applySupplierSyncJobSchema = z
+  .object({ syncRunId: id, actorId: id.nullable() })
+  .strict();
+export type ApplySupplierSyncJob = z.infer<typeof applySupplierSyncJobSchema>;
+
+export const rollbackSupplierSyncJobSchema = z
+  .object({ syncRunId: id, actorId: id.nullable() })
+  .strict();
+export type RollbackSupplierSyncJob = z.infer<typeof rollbackSupplierSyncJobSchema>;
+
 export interface JobPayloadMap {
   [JOB_NAMES.generateDerivatives]: GenerateDerivativesJob;
   [JOB_NAMES.cleanupOrphans]: CleanupOrphansJob;
   [JOB_NAMES.analyzeImport]: AnalyzeImportJob;
   [JOB_NAMES.applyImport]: ApplyImportJob;
+  [JOB_NAMES.refreshAvailability]: RefreshAvailabilityJob;
+  [JOB_NAMES.analyzeSupplierSync]: AnalyzeSupplierSyncJob;
+  [JOB_NAMES.applySupplierSync]: ApplySupplierSyncJob;
+  [JOB_NAMES.rollbackSupplierSync]: RollbackSupplierSyncJob;
 }
 
 export type JobName = keyof JobPayloadMap;
@@ -74,6 +111,10 @@ export const JOB_SCHEMAS: { [K in JobName]: z.ZodType<JobPayloadMap[K]> } = {
   [JOB_NAMES.cleanupOrphans]: cleanupOrphansJobSchema,
   [JOB_NAMES.analyzeImport]: analyzeImportJobSchema,
   [JOB_NAMES.applyImport]: applyImportJobSchema,
+  [JOB_NAMES.refreshAvailability]: refreshAvailabilityJobSchema,
+  [JOB_NAMES.analyzeSupplierSync]: analyzeSupplierSyncJobSchema,
+  [JOB_NAMES.applySupplierSync]: applySupplierSyncJobSchema,
+  [JOB_NAMES.rollbackSupplierSync]: rollbackSupplierSyncJobSchema,
 };
 
 export class InvalidJobPayloadError extends Error {

@@ -59,6 +59,7 @@ describe('schema conventions', () => {
         'customers',
         'import_runs',
         'inventory_items',
+        'inventory_ledger_entries',
         'inventory_levels',
         'locations',
         'media_assets',
@@ -75,9 +76,12 @@ describe('schema conventions', () => {
         'refunds',
         'shipment_lines',
         'shipments',
+        'supplier_mapping_profiles',
         'supplier_products',
+        'supplier_sync_runs',
         'suppliers',
         'tags',
+        'variant_availability',
         'variant_option_values',
         'variants',
       ].sort(),
@@ -168,6 +172,29 @@ describe('documented design decisions', () => {
     expect(names).toContain('reserved');
     // available = on_hand - reserved, computed at read time so it cannot drift.
     expect(names).not.toContain('available');
+  });
+
+  it('refuses negative stock and makes the inventory ledger append-only', async () => {
+    const checks = await prisma.$queryRawUnsafe<{ conname: string }[]>(
+      `SELECT conname FROM pg_constraint WHERE contype = 'c'
+         AND conrelid IN ('inventory_levels'::regclass, 'inventory_ledger_entries'::regclass)`,
+    );
+    expect(checks.map((c) => c.conname)).toEqual(
+      expect.arrayContaining([
+        'inventory_levels_on_hand_nonnegative',
+        'inventory_levels_reserved_nonnegative',
+        'inventory_ledger_entries_on_hand_after_nonnegative',
+      ]),
+    );
+    const triggers = await prisma.$queryRawUnsafe<{ tgname: string }[]>(
+      `SELECT tgname FROM pg_trigger
+       WHERE tgrelid = 'inventory_ledger_entries'::regclass AND NOT tgisinternal`,
+    );
+    expect(triggers.map((t) => t.tgname).sort()).toEqual([
+      'inventory_ledger_no_truncate',
+      'inventory_ledger_no_update_or_delete',
+      'inventory_ledger_supplier_location',
+    ]);
   });
 
   it('soft-deletes customers and nothing else', async () => {

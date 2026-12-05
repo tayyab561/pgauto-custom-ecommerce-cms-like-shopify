@@ -37,6 +37,31 @@ export interface DomainEventMap {
   'media.deleted': { mediaAssetId: string };
   'import.analyzed': { importRunId: string; totalRows: number; errorCount: number };
   'import.applied': { importRunId: string; createCount: number; updateCount: number };
+  // One per inventory level whose on_hand changed, after the change commits.
+  'inventory.changed': {
+    variantId: string;
+    sku: string;
+    locationCode: string;
+    beforeOnHand: number;
+    afterOnHand: number;
+    reason: 'adjustment' | 'supplier_sync' | 'sync_rollback';
+    ledgerEntryId: string;
+    syncRunId?: string;
+  };
+  // Emitted by AvailabilityService.refresh for snapshots that actually moved.
+  // The M9 feed binds here: it is the "page and feed may now say something
+  // different" signal.
+  'availability.changed': { variantIds: string[] };
+  'supplier.profile_updated': { supplierId: string; format: string };
+  'sync.analyzed': {
+    syncRunId: string;
+    supplierId: string;
+    changedCount: number;
+    errorCount: number;
+  };
+  'sync.halted': { syncRunId: string; supplierId: string; anomalies: string[] };
+  'sync.applied': { syncRunId: string; supplierId: string; changedCount: number };
+  'sync.rolled_back': { syncRunId: string; supplierId: string; reversedCount: number };
 }
 
 export type DomainEventName = keyof DomainEventMap;

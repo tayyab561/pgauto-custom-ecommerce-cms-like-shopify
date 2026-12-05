@@ -41,3 +41,30 @@ export function format(m: Money, locale = 'en-US'): string {
     currency: m.currency,
   }).format(m.amountMinor / 100);
 }
+
+/**
+ * Parses a decimal currency string from a supplier file ("123.45", "$1,299.5",
+ * "7") into integer minor units without ever touching a float. More than two
+ * decimal places, a negative, or anything else returns null: a cost that
+ * cannot be read exactly is an error row, never a rounding.
+ */
+export function parseDecimalToMinor(raw: string): number | null {
+  const value = raw.trim().replace(/^\$/, '');
+  if (!/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$/.test(value)) return null;
+  const [whole = '0', fraction = ''] = value.replace(/,/g, '').split('.');
+  const minor = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+  return Number.isSafeInteger(minor) ? minor : null;
+}
+
+/**
+ * Size of a change between two amounts, in basis points of the original
+ * (10000 = 100%), rounded down. Integer arithmetic only. From zero, any
+ * increase counts as an unbounded swing.
+ */
+export function changeBasisPoints(fromMinor: number, toMinor: number): number {
+  assertInteger(fromMinor);
+  assertInteger(toMinor);
+  if (fromMinor === toMinor) return 0;
+  if (fromMinor === 0) return Number.MAX_SAFE_INTEGER;
+  return Math.floor((Math.abs(toMinor - fromMinor) * 10_000) / Math.abs(fromMinor));
+}

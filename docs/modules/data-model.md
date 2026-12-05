@@ -4,7 +4,7 @@ Status: complete. Schema lives in
 [packages/db/prisma/schema.prisma](../../packages/db/prisma/schema.prisma);
 migrations in `packages/db/prisma/migrations/`.
 
-34 tables. Every rule in this document is enforced by
+38 tables. Four of them came with M4 (see [inventory.md](inventory.md)). Every rule in this document is enforced by
 [`src/schema.test.ts`](../../packages/db/src/schema.test.ts), which introspects
 the real Postgres schema rather than the Prisma file — a future migration that
 breaks a convention fails the suite.
@@ -36,8 +36,14 @@ erDiagram
     variants ||--|| inventory_items : "tracked by"
     inventory_items ||--o{ inventory_levels : "held at"
     locations ||--o{ inventory_levels : "stocks"
+    suppliers ||--o{ locations : "owns"
     suppliers ||--o{ supplier_products : "offers"
     variants ||--o{ supplier_products : "matched to"
+    suppliers ||--o| supplier_mapping_profiles : "read with"
+    suppliers ||--o{ supplier_sync_runs : "synced by"
+    inventory_levels ||..o{ inventory_ledger_entries : "explained by (values, no FK)"
+    supplier_sync_runs ||..o{ inventory_ledger_entries : "wrote (values, no FK)"
+    variants ||--o| variant_availability : "sold as"
 
     customers ||--o{ addresses : "ships to"
     customers ||--o{ carts : "fills"
@@ -77,6 +83,48 @@ erDiagram
         string location_id FK
         int on_hand
         int reserved
+    }
+    inventory_ledger_entries {
+        string id PK
+        string inventory_item_id "value, no FK"
+        string location_id "value, no FK"
+        string sku "snapshot"
+        int delta
+        int on_hand_after
+        enum reason "OPENING ADJUSTMENT SUPPLIER_SYNC SYNC_ROLLBACK"
+        string sync_run_id "value, no FK"
+        string reverses_entry_id
+        string actor_email "snapshot"
+    }
+    supplier_mapping_profiles {
+        string id PK
+        string supplier_id FK, UK
+        json config "format, locations, skuFallback, excludeSkus"
+    }
+    supplier_sync_runs {
+        string id PK
+        string supplier_id FK
+        enum status "ANALYZING to ROLLED_BACK, or HALTED"
+        string storage_key "uploaded file in S3"
+        string checksum "sha256"
+        json anomalies
+        json report "dry-run diff"
+        datetime applied_at
+        datetime rolled_back_at
+    }
+    variant_availability {
+        string variant_id PK, FK
+        enum status "IN_STOCK OUT_OF_STOCK UNAVAILABLE"
+        int available_quantity
+        json locations
+        int price_minor
+        string currency
+        datetime refreshed_at
+    }
+    locations {
+        string id PK
+        string code UK
+        string supplier_id FK "owning supplier"
     }
     supplier_products {
         string id PK
@@ -169,13 +217,29 @@ column. Tests assert three things: no `double precision`, `real`, `numeric`, or
 
 Arithmetic lives only in `packages/shared` money utilities.
 
-### Availability is computed, never stored
+### Availability: never stored on the level, materialized once
 
 `inventory_levels` stores `on_hand` and `reserved`. `available` is
-`on_hand - reserved`, computed at read time. There is deliberately **no**
-`available` column — a stored copy is a value that can drift from its inputs,
-and this is the number the storefront, the GMC feed, and cart validation all
-depend on agreeing about. A test asserts the column's absence.
+`on_hand - reserved`. There is deliberately **no** `available` column on the
+level — a stored copy is a value that can drift from its inputs. A test
+asserts the column's absence.
+
+What the storefront, the GMC feed and cart validation read is
+`variant_availability` (M4): a derived snapshot per variant, written **only**
+by `AvailabilityService.refresh` in a queued job and rebuilt in full every 15
+minutes (CLAUDE.md: materialize and refresh via jobs, never evaluate in a
+request). All three consumers read the same row, which is what makes them
+unable to disagree. Details: [inventory.md](inventory.md#availability-one-truth).
+
+### The inventory ledger has no foreign keys
+
+`inventory_ledger_entries` (M4) records every change to `on_hand`. Like
+`audit_logs`, it stores ids, SKU and location code as values: the history must
+outlive a deleted variant, and a catalog cascade must never run into the
+table's append-only trigger. Triggers reject `UPDATE`, `DELETE` and
+`TRUNCATE`; another trigger rejects a sync run's row at a location its
+supplier doesn't own. `on_hand` is always the sum of a level's deltas (the
+seed writes an `OPENING` row per level).
 
 ### Order data is snapshotted, not joined
 
@@ -205,7 +269,11 @@ asserts no other table has the column — everything else is hard-deleted, so
   the M4 dry-run diff can report it instead of silently dropping it.
 - `@@unique([supplier_id, supplier_sku])` is the sync upsert key and is what
   structurally prevents one supplier's file from touching another's rows.
-- `last_synced_at` / `last_sync_source` record provenance on every row.
+- `last_synced_at` / `last_sync_source` record provenance on every row
+  (`sync:<run id>` once M4 has synced it).
+- `locations.supplier_id` (M4) names the warehouse's owner. A supplier's sync
+  may write stock only at locations it owns; the seed gives FL to RimSource
+  and TX to AutoCare.
 
 The seed deliberately leaves some car-care rows with a null `supplier_mpn` so
 M4's fallback path has data to exercise.
@@ -218,51 +286,60 @@ room for self-fulfillment later without a migration.
 
 ## Indexes and the query each serves
 
-| Table                   | Index                                          | Serves                                            |
-| ----------------------- | ---------------------------------------------- | ------------------------------------------------- |
-| `admin_users`           | `email` unique                                 | admin login                                       |
-| `admin_users`           | `(role)`                                       | role-filtered admin user list                     |
-| `admin_recovery_codes`  | `(admin_user_id)`                              | recovery-code lookup during a 2FA challenge       |
-| `audit_logs`            | `(actor_type, actor_id)`                       | "what did this user do"                           |
-| `audit_logs`            | `(subject_type, subject_id)`                   | "what happened to this record"                    |
-| `audit_logs`            | `(action, created_at)`                         | action feed, newest first                         |
-| `products`              | `(brand_id)`                                   | brand landing pages                               |
-| `products`              | `(status, published_at)`                       | storefront list: active + published, newest first |
-| `products`              | `slug` unique                                  | product page lookup by URL                        |
-| `categories`            | `(parent_id)`                                  | child category lookup                             |
-| `categories`            | `(path)`                                       | subtree prefix scan for a category page           |
-| `product_categories`    | PK `(product_id, category_id)`                 | a product's categories                            |
-| `product_categories`    | `(category_id)`                                | category listing page                             |
-| `variants`              | `(product_id)`                                 | variant load on the product page                  |
-| `variants`              | `(mpn)`                                        | M4 supplier MPN match                             |
-| `variants`              | `sku` unique                                   | CSV import and sync SKU lookup                    |
-| `variant_option_values` | `(option_value_id)`                            | filter by option (size, finish)                   |
-| `product_images`        | `(product_id)`, `(variant_id)`                 | gallery render                                    |
-| `product_tags`          | `(tag_id)`                                     | tag listing page                                  |
-| `collection_products`   | PK `(collection_id, product_id)`               | collection page in position order                 |
-| `collection_products`   | `(product_id)`                                 | "which collections is this product in"            |
-| `supplier_products`     | `(supplier_id, supplier_sku)` unique           | sync upsert key                                   |
-| `supplier_products`     | `(supplier_mpn)`                               | primary sync match                                |
-| `supplier_products`     | `(variant_id)`                                 | reverse lookup: suppliers for a variant           |
-| `inventory_items`       | `variant_id` unique                            | availability lookup                               |
-| `inventory_levels`      | `(inventory_item_id, location_id)` unique      | per-location level upsert                         |
-| `inventory_levels`      | `(location_id)`                                | per-warehouse stock reports                       |
-| `addresses`             | `(customer_id)`                                | account address book                              |
-| `carts`                 | `(customer_id)`                                | cart merge on login                               |
-| `carts`                 | `(status, updated_at)`                         | abandoned-cart sweep job                          |
-| `cart_lines`            | `(cart_id, variant_id)` unique                 | add-to-cart upsert                                |
-| `cart_lines`            | `(variant_id)`                                 | reservation release                               |
-| `orders`                | `(customer_id)`                                | customer order history                            |
-| `orders`                | `(status, placed_at)`                          | admin order list                                  |
-| `orders`                | `idempotency_key` unique                       | duplicate order-submit protection                 |
-| `orders`                | `order_number` unique                          | human-facing order lookup                         |
-| `order_lines`           | `(order_id)`                                   | order detail                                      |
-| `order_lines`           | `(variant_id)`                                 | product sales reporting                           |
-| `payments`              | `(order_id)`                                   | order payment history                             |
-| `payments`              | `(gateway, gateway_payment_id)`                | Stripe webhook → payment lookup                   |
-| `shipments`             | `(order_id)`, `(supplier_id)`, `(location_id)` | fulfillment queues per supplier                   |
-| `shipment_lines`        | `(order_line_id)`                              | fulfilled-quantity rollup                         |
-| `refunds`               | `(order_id)`, `(payment_id)`                   | refund history                                    |
+| Table                       | Index                                          | Serves                                            |
+| --------------------------- | ---------------------------------------------- | ------------------------------------------------- |
+| `admin_users`               | `email` unique                                 | admin login                                       |
+| `admin_users`               | `(role)`                                       | role-filtered admin user list                     |
+| `admin_recovery_codes`      | `(admin_user_id)`                              | recovery-code lookup during a 2FA challenge       |
+| `audit_logs`                | `(actor_type, actor_id)`                       | "what did this user do"                           |
+| `audit_logs`                | `(subject_type, subject_id)`                   | "what happened to this record"                    |
+| `audit_logs`                | `(action, created_at)`                         | action feed, newest first                         |
+| `products`                  | `(brand_id)`                                   | brand landing pages                               |
+| `products`                  | `(status, published_at)`                       | storefront list: active + published, newest first |
+| `products`                  | `slug` unique                                  | product page lookup by URL                        |
+| `categories`                | `(parent_id)`                                  | child category lookup                             |
+| `categories`                | `(path)`                                       | subtree prefix scan for a category page           |
+| `product_categories`        | PK `(product_id, category_id)`                 | a product's categories                            |
+| `product_categories`        | `(category_id)`                                | category listing page                             |
+| `variants`                  | `(product_id)`                                 | variant load on the product page                  |
+| `variants`                  | `(mpn)`                                        | M4 supplier MPN match                             |
+| `variants`                  | `sku` unique                                   | CSV import and sync SKU lookup                    |
+| `variant_option_values`     | `(option_value_id)`                            | filter by option (size, finish)                   |
+| `product_images`            | `(product_id)`, `(variant_id)`                 | gallery render                                    |
+| `product_tags`              | `(tag_id)`                                     | tag listing page                                  |
+| `collection_products`       | PK `(collection_id, product_id)`               | collection page in position order                 |
+| `collection_products`       | `(product_id)`                                 | "which collections is this product in"            |
+| `supplier_products`         | `(supplier_id, supplier_sku)` unique           | sync upsert key                                   |
+| `supplier_products`         | `(supplier_mpn)`                               | primary sync match                                |
+| `supplier_products`         | `(variant_id)`                                 | reverse lookup: suppliers for a variant           |
+| `inventory_items`           | `variant_id` unique                            | availability lookup                               |
+| `inventory_levels`          | `(inventory_item_id, location_id)` unique      | per-location level upsert                         |
+| `inventory_levels`          | `(location_id)`                                | per-warehouse stock reports                       |
+| `locations`                 | `(supplier_id)`                                | a supplier's warehouses (sync isolation)          |
+| `inventory_ledger_entries`  | `(inventory_item_id, location_id, created_at)` | a level's history; ledger-sum checks              |
+| `inventory_ledger_entries`  | `(variant_id, created_at)`                     | admin ledger filtered by variant                  |
+| `inventory_ledger_entries`  | `(sync_run_id)`                                | a run's rows; rollback                            |
+| `supplier_mapping_profiles` | `supplier_id` unique                           | one profile per supplier                          |
+| `supplier_sync_runs`        | `(supplier_id, created_at)`                    | run history; supersede / latest-run checks        |
+| `supplier_sync_runs`        | `(status, created_at)`                         | runs by state                                     |
+| `variant_availability`      | `variant_id` PK                                | `forVariants` hot-path read                       |
+| `variant_availability`      | `(status)`                                     | admin availability filter                         |
+| `addresses`                 | `(customer_id)`                                | account address book                              |
+| `carts`                     | `(customer_id)`                                | cart merge on login                               |
+| `carts`                     | `(status, updated_at)`                         | abandoned-cart sweep job                          |
+| `cart_lines`                | `(cart_id, variant_id)` unique                 | add-to-cart upsert                                |
+| `cart_lines`                | `(variant_id)`                                 | reservation release                               |
+| `orders`                    | `(customer_id)`                                | customer order history                            |
+| `orders`                    | `(status, placed_at)`                          | admin order list                                  |
+| `orders`                    | `idempotency_key` unique                       | duplicate order-submit protection                 |
+| `orders`                    | `order_number` unique                          | human-facing order lookup                         |
+| `order_lines`               | `(order_id)`                                   | order detail                                      |
+| `order_lines`               | `(variant_id)`                                 | product sales reporting                           |
+| `payments`                  | `(order_id)`                                   | order payment history                             |
+| `payments`                  | `(gateway, gateway_payment_id)`                | Stripe webhook → payment lookup                   |
+| `shipments`                 | `(order_id)`, `(supplier_id)`, `(location_id)` | fulfillment queues per supplier                   |
+| `shipment_lines`            | `(order_line_id)`                              | fulfilled-quantity rollup                         |
+| `refunds`                   | `(order_id)`, `(payment_id)`                   | refund history                                    |
 
 A test asserts that **every** foreign key in the database is the leading column
 of some index, so this table cannot silently fall out of date.
