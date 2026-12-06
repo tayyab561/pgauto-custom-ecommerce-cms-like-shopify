@@ -1,22 +1,38 @@
 /**
  * Bootstraps the first admin account (there is no self-signup for admins).
  *
- *   node src/scripts/create-admin.ts <email> <password> [role]
+ *   ADMIN_PASSWORD=… node dist/scripts/create-admin.js <email> [role]
+ *   node dist/scripts/create-admin.js <email> [role]      # password on stdin
  *
- * Acts as SYSTEM, so it works before any owner exists. Every creation is
- * written to the audit log with actor `system:bootstrap-script`.
+ * The password is never an argument (shell history, `ps`): see
+ * create-admin-args.ts. Acts as SYSTEM, so it works before any owner exists.
+ * Every creation is written to the audit log with actor
+ * `system:bootstrap-script`.
  */
 import { PrismaClient } from '@pgautohub/db';
 import { createAdminUserSchema, hashPassword, systemActor } from '@pgautohub/shared';
+import { parseCreateAdminArgs } from './create-admin-args';
+
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY)
+    process.stderr.write('Password (input is echoed; prefer ADMIN_PASSWORD): ');
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(Buffer.from(chunk as Buffer));
+    if (process.stdin.isTTY && Buffer.concat(chunks).includes(10)) break;
+  }
+  return Buffer.concat(chunks).toString('utf8').split(/\r?\n/, 1)[0] ?? '';
+}
 
 async function main(): Promise<void> {
-  const [email, password, role = 'OWNER'] = process.argv.slice(2);
-
-  if (!email || !password) {
-    console.error('Usage: node src/scripts/create-admin.ts <email> <password> [role]');
+  const args = parseCreateAdminArgs(process.argv.slice(2), process.env);
+  if (!args.ok) {
+    console.error(args.error);
     process.exitCode = 1;
     return;
   }
+  const { email, role } = args;
+  const password = args.password ?? (await readStdin());
 
   const parsed = createAdminUserSchema.safeParse({ email, password, role });
   if (!parsed.success) {

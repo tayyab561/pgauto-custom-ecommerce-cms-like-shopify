@@ -14,6 +14,7 @@ import { DiscountsModule } from './discounts/discounts.module';
 import { OrdersModule } from './orders/orders.module';
 import { StorefrontModule } from './storefront/storefront.module';
 import { FeedsModule } from './feeds/feeds.module';
+import { OpsModule } from './ops/ops.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { FeedsModule } from './feeds/feeds.module';
     StorefrontModule,
     FeedsModule,
     JobsModule,
+    OpsModule,
     HealthModule,
   ],
 })

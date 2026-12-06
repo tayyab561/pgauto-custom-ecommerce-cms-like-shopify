@@ -3,6 +3,7 @@ import { absoluteUrl, pageTitle, SITE_NAME, siteUrl } from './site';
 
 afterEach(() => {
   delete process.env.NEXT_PUBLIC_SITE_URL;
+  delete process.env.SITE_URL;
 });
 
 describe('pageTitle', () => {
@@ -36,5 +37,11 @@ describe('siteUrl / absoluteUrl', () => {
     expect(siteUrl()).toBe('https://pgautohub.com');
     expect(absoluteUrl('/products/apex')).toBe('https://pgautohub.com/products/apex');
     expect(absoluteUrl('cart')).toBe('https://pgautohub.com/cart');
+  });
+
+  it('prefers the run-time SITE_URL, so one image serves every store (ADR 0004)', () => {
+    process.env.NEXT_PUBLIC_SITE_URL = 'https://build-time.example.com';
+    process.env.SITE_URL = 'https://pets.example.com/';
+    expect(siteUrl()).toBe('https://pets.example.com');
   });
 });

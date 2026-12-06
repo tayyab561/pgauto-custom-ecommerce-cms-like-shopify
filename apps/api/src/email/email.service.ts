@@ -78,6 +78,17 @@ export class EmailService implements OnModuleInit {
         ],
       );
     });
+    // Pre-launch: a background job gave up. One alert per job type per hour,
+    // so a broken dependency failing every minute doesn't flood the inbox.
+    this.events.on('job.failed', (event) => {
+      const f = event.payload;
+      void this.alert(`job_failed:${f.queue}:${f.jobName}:${thisHour()}`, 'Background job failed', [
+        `A ${f.jobName} job on the ${f.queue} queue failed after ${f.attemptsMade} attempt(s) and will not be retried.`,
+        `Job: ${f.jobId ?? 'unknown'}`,
+        `Reason: ${f.reason}`,
+        'Further failures of this job in the same hour are not emailed. See GET /api/v1/ops/queues and the worker log.',
+      ]);
+    });
     this.events.on('dispute.opened', (event) => {
       const d = event.payload;
       void this.alert(`dispute_opened:${d.disputeId}`, 'Payment dispute opened', [
@@ -222,4 +233,9 @@ function errorMessage(err: unknown): string {
 /** UTC date, for once-a-day alert dedupe keys. */
 function today(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+/** UTC hour bucket for alert dedupe keys, e.g. 2026-12-07T14. */
+function thisHour(): string {
+  return new Date().toISOString().slice(0, 13);
 }

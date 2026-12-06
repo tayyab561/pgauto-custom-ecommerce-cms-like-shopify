@@ -34,6 +34,9 @@ export const PERMISSIONS = [
   'settings:write',
   'admin_user:read',
   'admin_user:write',
+  // Pre-launch: queue health and failed jobs (names, ids, failure reasons;
+  // never payloads). For whoever is on call, not for warehouse staff.
+  'system:read',
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -69,6 +72,7 @@ const ROLE_PERMISSIONS: Record<AdminRole, readonly Permission[]> = {
     'audit:read',
     'settings:read',
     'admin_user:read',
+    'system:read',
   ],
 
   STAFF: [

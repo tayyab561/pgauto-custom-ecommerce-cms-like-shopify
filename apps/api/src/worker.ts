@@ -7,6 +7,12 @@ import { DEFAULT_ORPHAN_MEDIA_HOURS, JOB_NAMES, QUEUE_NAMES } from '@pgautohub/s
 import { AppModule } from './app.module';
 import { JobDispatcherService } from './jobs/job-dispatcher.service';
 import { QueueService } from './common/queue.service';
+import { PrismaService } from './common/prisma.service';
+import { RedisService } from './common/redis.service';
+import { AppLogger, installProcessHandlers } from './common/logger';
+import { checkDependencies } from './common/readiness';
+import { OpsService } from './ops/ops.service';
+import { startWorkerHealthServer } from './worker-health';
 
 /**
  * Queue worker entrypoint (ADR 0001: same codebase, separate process).
@@ -21,13 +27,17 @@ import { QueueService } from './common/queue.service';
  * actor resolution live in JobDispatcherService.
  */
 async function bootstrap(): Promise<void> {
+  // Pre-launch: structured, redacted logs; no debug in production (common/logger.ts).
+  const appLogger = new AppLogger();
+  installProcessHandlers(appLogger, 'Worker');
   const logger = new Logger('Worker');
-  const app = await NestFactory.createApplicationContext(AppModule, {
-    logger: ['error', 'warn', 'log'],
-  });
+  const app = await NestFactory.createApplicationContext(AppModule, { logger: appLogger });
 
   const dispatcher = app.get(JobDispatcherService);
   const queues = app.get(QueueService);
+  const ops = app.get(OpsService);
+  const prisma = app.get(PrismaService);
+  const redis = app.get(RedisService);
 
   const connection = new IORedis(process.env.REDIS_URL ?? 'redis://localhost:6379', {
     maxRetriesPerRequest: null,
@@ -50,11 +60,38 @@ async function bootstrap(): Promise<void> {
   );
 
   for (const worker of workers) {
-    worker.on('completed', (job) => logger.log(`${worker.name}: ${job.name} ${job.id} completed`));
-    worker.on('failed', (job, err) =>
-      logger.error(`${worker.name}: ${job?.name} ${job?.id} failed — ${err.message}`),
+    worker.on('completed', (job) =>
+      logger.debug(`${worker.name}: ${job.name} ${job.id} completed`),
     );
+    // A final failure becomes a `job.failed` event → operator alert (ops.service.ts).
+    worker.on('failed', (job, err) => {
+      ops.reportJobFailure({
+        queue: worker.name,
+        jobName: job?.name ?? 'unknown',
+        jobId: job?.id ?? null,
+        attemptsMade: job?.attemptsMade ?? 0,
+        maxAttempts: job?.opts.attempts ?? 1,
+        error: err.message,
+      });
+    });
+    worker.on('error', (err) => logger.error(`${worker.name}: worker error: ${err.message}`));
   }
+
+  // Heartbeat for GET /api/v1/ops/queues, and the worker's own probes.
+  const beat = () =>
+    ops.recordHeartbeat().catch((err: unknown) => logger.warn(`Heartbeat failed: ${String(err)}`));
+  await beat();
+  const heartbeat = setInterval(() => void beat(), 30_000);
+  const healthServer = await startWorkerHealthServer(
+    Number(process.env.WORKER_HEALTH_PORT ?? 4100),
+    async () => ({
+      ...(await checkDependencies({
+        database: () => prisma.$queryRaw`SELECT 1`,
+        redis: () => redis.client.ping(),
+      })),
+      consumers: workers.every((w) => w.isRunning()) ? 'ok' : 'down',
+    }),
+  );
 
   // Daily orphan-media cleanup. Upserted, so restarting the worker never
   // creates a second schedule. The age threshold is deliberately long: an
@@ -130,6 +167,8 @@ async function bootstrap(): Promise<void> {
 
   const shutdown = async (): Promise<void> => {
     logger.log('Shutting down worker…');
+    clearInterval(heartbeat);
+    healthServer.close();
     await Promise.all(workers.map((worker) => worker.close()));
     await connection.quit();
     await app.close();
@@ -139,4 +178,11 @@ async function bootstrap(): Promise<void> {
   process.on('SIGINT', () => void shutdown());
 }
 
-void bootstrap();
+// A failed boot (bad configuration, another store's database) must exit
+// non-zero, so the deploy script and the container see it.
+bootstrap().catch((err: unknown) => {
+  new AppLogger().event('fatal', 'Worker', 'Failed to start', {
+    error: err instanceof Error ? (err.stack ?? err.message) : String(err),
+  });
+  process.exit(1);
+});

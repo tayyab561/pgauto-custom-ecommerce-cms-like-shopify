@@ -1,0 +1,13 @@
+# Build context for deploy/Dockerfile. Secrets and local state never go in.
+.git
+.env
+.env.*
+!.env.example
+deploy/stores/*.env
+**/node_modules
+**/dist
+**/.next
+**/.turbo
+**/coverage
+**/*.tsbuildinfo
+.claude

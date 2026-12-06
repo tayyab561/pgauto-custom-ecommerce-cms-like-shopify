@@ -20,11 +20,19 @@ export function pageTitle(title?: string): string {
 
 /**
  * The public origin, for canonical URLs, JSON-LD and the sitemap. Must be
- * the production origin in production (`NEXT_PUBLIC_SITE_URL`): a canonical
- * pointing at localhost would tell Google the page lives elsewhere.
+ * the production origin in production: a canonical pointing at localhost
+ * would tell Google the page lives elsewhere.
+ *
+ * `SITE_URL` is read at run time (server code only), so one storefront image
+ * serves every store (ADR 0004). `NEXT_PUBLIC_SITE_URL` is the older,
+ * build-time name, still honoured.
  */
 export function siteUrl(): string {
-  return (process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
+  return (
+    process.env.SITE_URL ??
+    process.env.NEXT_PUBLIC_SITE_URL ??
+    'http://localhost:3000'
+  ).replace(/\/+$/, '');
 }
 
 /** An absolute URL on this site for a path that starts with `/`. */

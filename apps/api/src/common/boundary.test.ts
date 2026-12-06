@@ -38,7 +38,10 @@ function filter(exception: unknown): { status: number; body: Record<string, unkn
       return this;
     },
   };
-  const host = { switchToHttp: () => ({ getResponse: () => res }) } as unknown as ArgumentsHost;
+  const req = { method: 'GET', url: '/api/v1/test', originalUrl: '/api/v1/test' };
+  const host = {
+    switchToHttp: () => ({ getResponse: () => res, getRequest: () => req }),
+  } as unknown as ArgumentsHost;
   new ErrorFilter().catch(exception, host);
   return sent;
 }
@@ -117,5 +120,25 @@ describe('security headers', () => {
   it('are set on error responses too', async () => {
     const res = await http(h.app).get('/api/v1/products').expect(401);
     expect(res.headers['x-content-type-options']).toBe('nosniff');
+  });
+});
+
+describe('request ids and readiness (pre-launch)', () => {
+  it('every response, errors included, carries an X-Request-Id; a well-formed incoming one is kept', async () => {
+    const ok = await http(h.app).get('/api/v1/health').expect(200);
+    expect(ok.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+    const denied = await http(h.app).get('/api/v1/products').expect(401);
+    expect(denied.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+    expect(denied.headers['x-request-id']).not.toBe(ok.headers['x-request-id']);
+    const traced = await http(h.app)
+      .get('/api/v1/health')
+      .set('X-Request-Id', 'caddy-0123456789')
+      .expect(200);
+    expect(traced.headers['x-request-id']).toBe('caddy-0123456789');
+  });
+
+  it('readiness answers against the real database and Redis', async () => {
+    const res = await http(h.app).get('/api/v1/health/ready').expect(200);
+    expect(res.body).toEqual({ status: 'ok', checks: { database: 'ok', redis: 'ok' } });
   });
 });

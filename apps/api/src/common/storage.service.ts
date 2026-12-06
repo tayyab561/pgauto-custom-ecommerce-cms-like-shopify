@@ -72,6 +72,22 @@ export class StorageService {
     return Buffer.from(bytes);
   }
 
+  /** Like get, but a missing object is null rather than an error. */
+  async getIfExists(key: string): Promise<Buffer | null> {
+    try {
+      return await this.get(key);
+    } catch (err) {
+      const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
+      if (e.name === 'NoSuchKey' || e.$metadata?.httpStatusCode === 404) return null;
+      throw err;
+    }
+  }
+
+  /** The bucket name, for operator messages (never a secret). */
+  bucketName(): string {
+    return this.bucket;
+  }
+
   async delete(key: string): Promise<void> {
     await this.ensureBucket();
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));

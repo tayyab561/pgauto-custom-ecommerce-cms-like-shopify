@@ -1375,3 +1375,19 @@ model FeedRun {
   @@index([createdAt])
   @@map("feed_runs")
 }
+
+// ---------------------------------------------------------------------------
+// Deployment identity (pre-launch pass, ADR 0004 — docs/modules/pre-launch.md)
+// ---------------------------------------------------------------------------
+
+/// One row: which store this database belongs to. Claimed at boot by the API
+/// and the worker (STORE_ID); a deployment pointed at another store's database
+/// refuses to start.
+model StoreIdentity {
+  id        Int      @id @default(1)
+  storeKey  String   @map("store_key")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("store_identity")
+}

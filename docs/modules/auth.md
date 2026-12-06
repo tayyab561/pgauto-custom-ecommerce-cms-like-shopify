@@ -114,7 +114,7 @@ pnpm --filter @pgautohub/api dev
 Create the first owner (there is no admin self-signup):
 
 ```bash
-pnpm --filter @pgautohub/api exec node src/scripts/create-admin.ts owner@example.com "a-long-enough-password" OWNER
+ADMIN_PASSWORD='a-long-enough-password' pnpm --filter @pgautohub/api exec node dist/scripts/create-admin.js owner@example.com OWNER
 ```
 
 Sign in, keeping the session cookie in a jar:

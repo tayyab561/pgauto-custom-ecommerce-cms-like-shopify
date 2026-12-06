@@ -1,0 +1,40 @@
+# The edge: one Caddy for the whole server, terminating TLS for every store
+# (ADR 0004). The only container that publishes ports.
+#
+#   docker compose -p edge -f deploy/edge/compose.yml up -d
+#
+# Adding a store: start the store once (its `<store>-edge` network is created
+# by its compose project), add the network below and a site file in sites/,
+# then `up -d` this project again.
+
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '443:443'
+      - '443:443/udp'
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL (Let's Encrypt account email)}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./sites:/etc/caddy/sites:ro
+      - caddy_data:/data
+      - caddy_config:/config
+      - caddy_logs:/var/log/caddy
+    networks:
+      - pgautohub-edge
+    logging:
+      driver: json-file
+      options: { max-size: '20m', max-file: '5' }
+
+networks:
+  # One entry per store: `<STORE_ID>-edge`, created by that store's project.
+  pgautohub-edge:
+    external: true
+
+volumes:
+  caddy_data:
+  caddy_config:
+  caddy_logs:

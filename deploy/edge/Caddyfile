@@ -1,0 +1,46 @@
+# Edge for every store on this server. Each store's site is a file in
+# sites/ (one per store, see sites/pgautohub.caddy).
+{
+	email {$ACME_EMAIL}
+	# No trusted_proxies: Caddy is the first hop. A client-sent
+	# X-Forwarded-For is never trusted and is overwritten below; the API
+	# trusts only private-network peers (TRUST_PROXY, hardening-3.md), so the
+	# address Caddy writes is the one rate limits and the audit log see.
+}
+
+# Common to every proxied site. Usage: import proxy_defaults <log-name>
+(proxy_defaults) {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
+	# Access log, one file per store and host, kept 14 days. Order-status
+	# links carry their access token in the path: it is redacted before the
+	# line is written, as are cookies and credentials.
+	log {
+		output file /var/log/caddy/{args[0]}.log {
+			roll_size 50MiB
+			roll_keep_for 336h
+		}
+		format filter {
+			wrap json
+			request>uri regexp ^((?:/api/v1/order-status|/orders/status)/[^/?]+/)[^/?]+ ${1}[redacted]
+			request>headers>Cookie delete
+			request>headers>Authorization delete
+			resp_headers>Set-Cookie delete
+		}
+	}
+}
+
+# reverse_proxy options for every upstream. Usage: import upstream_headers
+(upstream_headers) {
+	# Overwrite, never append: whatever the client sent is discarded.
+	header_up X-Forwarded-For {remote_host}
+	header_up X-Request-Id {http.request.uuid}
+}
+
+import sites/*.caddy

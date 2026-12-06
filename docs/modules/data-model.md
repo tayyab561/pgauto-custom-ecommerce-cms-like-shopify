@@ -4,7 +4,7 @@ Status: complete. Schema lives in
 [packages/db/prisma/schema.prisma](../../packages/db/prisma/schema.prisma);
 migrations in `packages/db/prisma/migrations/`.
 
-48 tables. Four of them came with M4 (see [inventory.md](inventory.md)), three with M5 (see [cart-checkout.md](cart-checkout.md)), one with M6 (see [payments.md](payments.md)), five with M7 (`discount_codes`, `discount_redemptions`, `payment_disputes`, `email_outbox`, `customer_tokens`; see [orders.md](orders.md)) and one with M9 (`feed_runs`; see [gmc-feed.md](gmc-feed.md)). Every rule in this document is enforced by
+49 tables. Four of them came with M4 (see [inventory.md](inventory.md)), three with M5 (see [cart-checkout.md](cart-checkout.md)), one with M6 (see [payments.md](payments.md)), five with M7 (`discount_codes`, `discount_redemptions`, `payment_disputes`, `email_outbox`, `customer_tokens`; see [orders.md](orders.md)) one with M9 (`feed_runs`; see [gmc-feed.md](gmc-feed.md)) and one with the pre-launch pass (`store_identity`, a one-row deployment marker, deliberately not `store_id`; see [pre-launch.md](pre-launch.md)). Every rule in this document is enforced by
 [`src/schema.test.ts`](../../packages/db/src/schema.test.ts), which introspects
 the real Postgres schema rather than the Prisma file — a future migration that
 breaks a convention fails the suite.
@@ -209,6 +209,10 @@ erDiagram
         string items_key "item list (JSON) for the next diff"
         datetime published_at "served = latest; CHECK set iff PUBLISHED"
         datetime acknowledged_at "halted run published on purpose"
+    }
+    store_identity {
+        int id PK "always 1 (CHECK)"
+        string store_key "STORE_ID of the deployment that owns this database"
     }
     customer_tokens {
         string id PK

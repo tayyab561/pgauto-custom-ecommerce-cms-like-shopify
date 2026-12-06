@@ -12,3 +12,7 @@ dist/
 .next/
 .turbo/
 coverage/
+
+# Per-store production environments (secrets). Only the example is committed.
+deploy/stores/*.env
+deploy/stores/*.env.bak

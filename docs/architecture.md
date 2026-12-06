@@ -52,14 +52,14 @@ flowchart TB
 
 ## Component responsibilities
 
-| Component | Owns | Never does |
-|---|---|---|
-| `apps/storefront` | Rendering, SEO markup, JSON-LD, sitemap. Reads via API only. | Business logic, price/total math, direct DB access |
-| `apps/admin` | Admin UI (Refine + shadcn/ui). Reads/writes via API only. | Business logic, direct DB access |
-| `apps/api` (web) | REST endpoints, auth, validation (zod), **service layer** (all business rules), domain events, webhook intake | Long-running work in the request cycle |
-| `apps/api` (worker entrypoint) | BullMQ consumers: supplier sync, image derivatives, feed generation, emails, cleanup | Handling HTTP |
-| `packages/db` | Prisma schema, migrations, seed | Business logic |
-| `packages/shared` | Types, zod schemas, domain event definitions, money utils | Runtime service code |
+| Component                      | Owns                                                                                                          | Never does                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `apps/storefront`              | Rendering, SEO markup, JSON-LD, sitemap. Reads via API only.                                                  | Business logic, price/total math, direct DB access |
+| `apps/admin`                   | Admin UI (Refine + shadcn/ui). Reads/writes via API only.                                                     | Business logic, direct DB access                   |
+| `apps/api` (web)               | REST endpoints, auth, validation (zod), **service layer** (all business rules), domain events, webhook intake | Long-running work in the request cycle             |
+| `apps/api` (worker entrypoint) | BullMQ consumers: supplier sync, image derivatives, feed generation, emails, cleanup                          | Handling HTTP                                      |
+| `packages/db`                  | Prisma schema, migrations, seed                                                                               | Business logic                                     |
+| `packages/shared`              | Types, zod schemas, domain event definitions, money utils                                                     | Runtime service code                               |
 
 ### The one-truth rule (business-critical)
 
@@ -161,7 +161,9 @@ docker-compose.yml   # postgres, redis, minio
 
 ## Deployment shape (v1)
 
-Single VPS. Docker Compose in prod mirrors dev (Postgres, Redis, MinIO or
-provider S3, the three app processes) behind Caddy (auto-TLS). Nightly `pg_dump`
-to object storage with a tested restore procedure. Details finalized in the
-pre-launch hardening module.
+Single VPS. One Docker Compose project per store (ADR 0004): its own Postgres,
+Redis and app processes (api, worker, storefront, admin), with provider S3 (one
+bucket per store). One Caddy in front of every store (auto-TLS) is the only
+thing with published ports. Nightly `pg_dump` per store to off-site storage,
+with a scripted restore check. One image per release, applied to every store by
+`deploy/scripts/release.sh`. Details: [pre-launch.md](modules/pre-launch.md).

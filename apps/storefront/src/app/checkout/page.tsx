@@ -7,7 +7,12 @@ export default function CheckoutPage() {
   return (
     <section>
       <h1>Checkout</h1>
-      <CheckoutClient publishableKey={process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY ?? ''} />
+      {/* Read at render time (not inlined at build), so one image serves every store. */}
+      <CheckoutClient
+        publishableKey={
+          process.env.STRIPE_PUBLISHABLE_KEY ?? process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY ?? ''
+        }
+      />
     </section>
   );
 }

@@ -1,0 +1,136 @@
+# One store = one compose project (ADR 0004). Run with the store's env file:
+#
+#   docker compose -p <store> -f deploy/store/compose.yml --env-file deploy/stores/<store>.env up -d
+#
+# deploy/scripts/release.sh does this for every store in one step.
+#
+# Isolation: this store's Postgres and Redis are its own containers on its
+# own `data` network (no route out, no other store, no published port). The
+# api and worker also join `egress` to reach Stripe, Resend and S3. Only the
+# web-facing services join `edge`, which this store shares with the Caddy
+# container and nothing else. Nothing here publishes a port: Caddy
+# (deploy/edge) is the only thing listening on the host.
+
+name: ${STORE_ID:?STORE_ID must be set in the store env file}
+
+x-app: &app
+  image: ${IMAGE:?IMAGE must be set, e.g. pgautohub:abc1234}
+  env_file: ${STORE_ENV_FILE:?STORE_ENV_FILE must point at this store's env file}
+  environment:
+    NODE_ENV: production
+    DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+    API_URL: http://api:4000
+  restart: unless-stopped
+  networks: [data]
+  depends_on:
+    postgres: { condition: service_healthy }
+    redis: { condition: service_healthy }
+  logging:
+    driver: json-file
+    options: { max-size: '20m', max-file: '5' }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:?}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [data]
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8-alpine
+    # AOF: queued jobs and sessions survive a restart. A password even on a
+    # private network: defence in depth if a container is ever compromised.
+    command: ['redis-server', '--appendonly', 'yes', '--requirepass', '${REDIS_PASSWORD:?}']
+    volumes: [redisdata:/data]
+    networks: [data]
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD-SHELL', 'redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+
+  # One-off: `prisma migrate deploy` for this store's database (release.sh).
+  migrate:
+    <<: *app
+    profiles: [ops]
+    restart: 'no'
+    working_dir: /app/packages/db
+    command: ['node', 'node_modules/prisma/build/index.js', 'migrate', 'deploy']
+
+  api:
+    <<: *app
+    working_dir: /app/apps/api
+    command: ['node', 'dist/main.js']
+    networks: [data, egress, edge]
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:4000/api/v1/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+
+  worker:
+    <<: *app
+    working_dir: /app/apps/api
+    command: ['node', 'dist/worker.js']
+    networks: [data, egress]
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:4100/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 60s
+
+  storefront:
+    <<: *app
+    working_dir: /app/apps/storefront
+    command: ['node', 'node_modules/next/dist/bin/next', 'start', '-p', '3000']
+    networks: [data, edge]
+    depends_on:
+      api: { condition: service_healthy }
+
+  admin:
+    <<: *app
+    working_dir: /app/apps/admin
+    command: ['node', 'node_modules/next/dist/bin/next', 'start', '-p', '3001']
+    networks: [data, edge]
+    depends_on:
+      api: { condition: service_healthy }
+
+networks:
+  data:
+    internal: true
+  egress: {}
+  # Shared with the Caddy container only. Named per store so Caddy can join
+  # each store's edge without the stores sharing one network.
+  edge:
+    name: ${STORE_ID}-edge
+
+volumes:
+  pgdata:
+  redisdata:

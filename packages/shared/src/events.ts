@@ -215,6 +215,17 @@ export interface DomainEventMap {
   'feed.halted': { feedRunId: string; kinds: string[]; anomalies: string[] };
   /** Published, but something an operator should look at (price swings, exclusions). */
   'feed.warned': { feedRunId: string; kinds: string[]; anomalies: string[] };
+  /**
+   * Pre-launch: a background job failed its last attempt (the worker gives up
+   * on it). `reason` is the error message, redacted and truncated.
+   */
+  'job.failed': {
+    queue: string;
+    jobName: string;
+    jobId: string | null;
+    attemptsMade: number;
+    reason: string;
+  };
 }
 
 /**

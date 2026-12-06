@@ -86,6 +86,7 @@ describe('schema conventions', () => {
         'shipment_lines',
         'shipments',
         'shipping_rates',
+        'store_identity',
         'supplier_mapping_profiles',
         'supplier_products',
         'supplier_sync_runs',

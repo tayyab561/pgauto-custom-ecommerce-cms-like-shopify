@@ -6,10 +6,12 @@ import {
   HttpStatus,
   Logger,
 } from '@nestjs/common';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { Prisma } from '@pgautohub/db';
 import { ZodError } from 'zod';
 import { validationError } from './zod-body.pipe';
+import { requestIdOf } from './access-log';
+import { redactPath } from './logger';
 
 /**
  * Last line of the HTTP boundary.
@@ -28,11 +30,12 @@ export class ErrorFilter implements ExceptionFilter {
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const res = host.switchToHttp().getResponse<Response>();
-    const error = this.toHttpException(exception);
+    const req = host.switchToHttp().getRequest<Request>();
+    const error = this.toHttpException(exception, req);
     res.status(error.getStatus()).json(this.body(error));
   }
 
-  private toHttpException(exception: unknown): HttpException {
+  private toHttpException(exception: unknown, req: Request | undefined): HttpException {
     if (exception instanceof HttpException) return exception;
     if (exception instanceof ZodError) return validationError(exception.issues);
 
@@ -56,7 +59,12 @@ export class ErrorFilter implements ExceptionFilter {
       }
     }
 
+    // The request id ties this line to the access log and to the
+    // X-Request-Id the client saw; the path is redacted like the access log.
+    const where = req ? `${req.method} ${redactPath(req.originalUrl ?? req.url)} ` : '';
+    const id = req ? requestIdOf(req) : undefined;
     this.logger.error(
+      `${where}failed${id ? ` (request ${id})` : ''}`,
       exception instanceof Error ? (exception.stack ?? exception.message) : String(exception),
     );
     return new HttpException(

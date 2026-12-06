@@ -2,6 +2,7 @@ import type { INestApplication } from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import cookieParser from 'cookie-parser';
 import { ErrorFilter } from './error.filter';
+import { requestContext, type AccessLogSink } from './access-log';
 
 /**
  * Everything about the HTTP app that is not a route. Shared by `main.ts` and
@@ -37,8 +38,15 @@ export function trustProxySetting(raw: string | undefined): string | number {
   return value;
 }
 
-export function configureApp(app: INestApplication): void {
+export interface ConfigureAppOptions {
+  /** Where access-log entries go (main.ts: the process logger). None = not logged. */
+  accessLog?: AccessLogSink;
+}
+
+export function configureApp(app: INestApplication, options: ConfigureAppOptions = {}): void {
   app.setGlobalPrefix('api/v1');
+  // First, so every response (errors included) carries X-Request-Id.
+  app.use(requestContext(options.accessLog));
   app.use(cookieParser());
   app.useGlobalFilters(new ErrorFilter());
 

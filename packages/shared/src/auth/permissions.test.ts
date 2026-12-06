@@ -38,6 +38,13 @@ describe('RBAC matrix', () => {
     expect(roleHasPermission('FULFILLMENT', 'payment:read')).toBe(false);
   });
 
+  it('shows queue health to owner and admin only (pre-launch)', () => {
+    expect(roleHasPermission('OWNER', 'system:read')).toBe(true);
+    expect(roleHasPermission('ADMIN', 'system:read')).toBe(true);
+    expect(roleHasPermission('STAFF', 'system:read')).toBe(false);
+    expect(roleHasPermission('FULFILLMENT', 'system:read')).toBe(false);
+  });
+
   it('limits fulfillment to reading and shipping orders', () => {
     expect(permissionsForRole('FULFILLMENT')).toEqual([
       'product:read',

@@ -1,0 +1,54 @@
+# Store "pgautohub" (STORE_ID). Upstreams are this store's containers by
+# their compose names (<STORE_ID>-<service>-1), reachable only on the
+# pgautohub-edge network. Copy this file for a new store and replace the
+# store id and domains.
+
+www.pgautohub.com {
+	redir https://pgautohub.com{uri} permanent
+}
+
+pgautohub.com {
+	import proxy_defaults pgautohub-shop
+
+	# Webhooks and the Merchant Center fetch go straight to the API; the
+	# storefront's proxy allowlist deliberately does not include them. The
+	# readiness probe is for the external uptime monitor (ok/down only).
+	@api path /api/v1/webhooks/* /api/v1/feeds/gmc.xml /api/v1/health /api/v1/health/ready
+	handle @api {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy pgautohub-api-1:4000 {
+			import upstream_headers
+		}
+	}
+
+	handle {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy pgautohub-storefront-1:3000 {
+			import upstream_headers
+		}
+	}
+}
+
+admin.pgautohub.com {
+	import proxy_defaults pgautohub-admin
+
+	# The admin app and its API on one origin: session cookies stay
+	# first-party and no CORS is needed. 30 MB for supplier files and images.
+	handle /api/v1/* {
+		request_body {
+			max_size 30MB
+		}
+		reverse_proxy pgautohub-api-1:4000 {
+			import upstream_headers
+		}
+	}
+	handle {
+		reverse_proxy pgautohub-admin-1:3001 {
+			import upstream_headers
+		}
+	}
+}
