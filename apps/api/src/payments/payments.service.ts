@@ -844,6 +844,16 @@ export class PaymentsService {
     status: GatewayRefundStatus,
     after: AfterCommit,
   ): Promise<string> {
+    // Lock order first (hardening pass 3): staff refunds and cancellations
+    // lock order → payment, and settling a refund updates the payment and then
+    // the order. Taking the order here first means the two serialize instead
+    // of deadlocking. A refund's order never changes, so reading it unlocked
+    // is safe.
+    const owner = await tx.refund.findUniqueOrThrow({
+      where: { id: refundId },
+      select: { orderId: true },
+    });
+    await this.lockOrder(tx, owner.orderId);
     const rows = await tx.$queryRaw<
       Array<{
         id: string;

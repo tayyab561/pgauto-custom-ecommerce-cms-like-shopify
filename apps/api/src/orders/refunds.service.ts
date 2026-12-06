@@ -11,6 +11,9 @@ import { AuthzService } from '../common/authz.service';
 import { DomainEventsService } from '../common/domain-events.service';
 import { AuditService } from '../audit/audit.service';
 import { PaymentsService } from '../payments/payments.service';
+import { EmailService } from '../email/email.service';
+import { queueEmail } from '../email/email-outbox';
+import { supplierOrderCancelledEmail } from '../email/email-templates';
 import { type RestockLine, type SaleEntry, recordRestock } from '../inventory/inventory-ledger';
 import {
   type LockedOrderRow,
@@ -71,6 +74,7 @@ export class RefundsService {
     private readonly events: DomainEventsService,
     private readonly audit: AuditService,
     private readonly payments: PaymentsService,
+    private readonly email: EmailService,
   ) {}
 
   async refund(actor: Actor, orderId: string, idempotencyKey: string, input: CreateRefundInput) {
@@ -173,6 +177,7 @@ export class RefundsService {
             id: true,
             locationId: true,
             location: { select: { code: true } },
+            supplier: { select: { name: true } },
             lines: {
               select: {
                 quantity: true,
@@ -180,6 +185,7 @@ export class RefundsService {
                   select: {
                     variantId: true,
                     sku: true,
+                    title: true,
                     variant: { select: { inventoryItem: { select: { id: true } } } },
                   },
                 },
@@ -194,6 +200,7 @@ export class RefundsService {
           });
         }
         const restocked = await this.restock(tx, order, shipments, actor);
+        const supplierEmails = await this.withdrawWorkOrders(tx, order, shipments);
         await tx.order.update({
           where: { id: orderId },
           data: { status: 'CANCELLED', cancelledAt: new Date() },
@@ -237,6 +244,7 @@ export class RefundsService {
           refund,
           shipmentIds: shipments.map((s) => s.id),
           restocked,
+          supplierEmails,
         };
       },
       { timeout: 15_000 },
@@ -274,6 +282,10 @@ export class RefundsService {
         this.emitRequested(orderId, outcome.refund);
         await this.payments.enqueueReconcile();
       }
+      for (const emailId of outcome.supplierEmails) {
+        this.events.emit('email.queued', { emailId, kind: 'supplier_order_cancelled', orderId });
+      }
+      if (outcome.supplierEmails.length) await this.email.enqueueSend();
     }
     const refunds = await this.prisma.refund.findMany({
       where: { orderId },
@@ -403,6 +415,59 @@ export class RefundsService {
       orderNumber: order.order_number,
       actor,
     });
+  }
+
+  /**
+   * Tells each supplier whose work order covered a cancelled shipment not to
+   * ship it. A work order still waiting in the outbox, never attempted, is
+   * withdrawn instead (marked FAILED with a reason): the supplier never hears
+   * of the order. The withdrawal is conditional on `attempts = 0`, the same
+   * row the sender claims, so a work order already being sent is never
+   * withdrawn silently: it gets the cancellation email instead.
+   * Returns the ids of the cancellation emails queued.
+   */
+  private async withdrawWorkOrders(
+    tx: Tx,
+    order: LockedOrderRow,
+    shipments: Array<{
+      id: string;
+      location: { code: string } | null;
+      supplier: { name: string } | null;
+      lines: Array<{ quantity: number; orderLine: { sku: string; title: string } }>;
+    }>,
+  ): Promise<string[]> {
+    const queued: string[] = [];
+    for (const shipment of shipments) {
+      if (!shipment.supplier) continue;
+      const workOrder = await tx.emailOutbox.findUnique({
+        where: { dedupeKey: `supplier_order:${shipment.id}` },
+        select: { id: true, toAddress: true },
+      });
+      if (!workOrder) continue; // no contact address: staff forward by hand
+      const withdrawn = await tx.emailOutbox.updateMany({
+        where: { id: workOrder.id, status: 'PENDING', attempts: 0 },
+        data: { status: 'FAILED', lastError: 'Withdrawn: the order was cancelled before sending' },
+      });
+      if (withdrawn.count > 0) continue;
+      const id = await queueEmail(tx, {
+        kind: 'supplier_order_cancelled',
+        dedupeKey: `supplier_order_cancelled:${shipment.id}`,
+        to: workOrder.toAddress,
+        orderId: order.id,
+        rendered: supplierOrderCancelledEmail({
+          orderNumber: order.order_number,
+          supplierName: shipment.supplier.name,
+          warehouseCode: shipment.location?.code ?? null,
+          lines: shipment.lines.map((l) => ({
+            title: l.orderLine.title,
+            sku: l.orderLine.sku,
+            quantity: l.quantity,
+          })),
+        }),
+      });
+      if (id) queued.push(id);
+    }
+    return queued;
   }
 
   private async findReplay(scopedKey: string, input: CreateRefundInput) {

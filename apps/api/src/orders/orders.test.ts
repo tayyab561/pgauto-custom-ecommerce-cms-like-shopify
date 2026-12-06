@@ -718,6 +718,39 @@ describe('staff refunds', () => {
     expect(total._sum.amountMinor).toBe(1_000 + share);
   });
 
+  it('settling a refund takes the order lock before the payment, like staff refunds do (hardening 3)', async () => {
+    const item = await createSellable(h.prisma, availability, { stock: [4] });
+    const paid = await paidOrder(item, 4);
+    await payments.reconcile(); // records the tax transaction: the order row is left alone below
+    await refund(paid.orderId, admin.cookie, { amountMinor: 500, reason: 'other' }).expect(201);
+
+    // Hold the order lock the way a staff refund or cancellation does, let the
+    // reconcile job start settling the refund, then ask for the payment lock
+    // (a staff refund's second step). If settling had locked the payment
+    // before the order, this would be the deadlock: NOWAIT reports it instead.
+    let settling: Promise<unknown> | undefined;
+    await h.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${paid.orderId} FOR UPDATE`;
+        const [holder] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+        const pid = holder!.pid;
+        settling = payments.reconcile();
+        for (let i = 0; i < 200; i += 1) {
+          const [blocked] = await tx.$queryRaw<Array<{ n: number }>>`
+            SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE ${pid}::int = ANY(pg_blocking_pids(pid))`;
+          if (blocked!.n > 0) break;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        await tx.$queryRaw`SELECT id FROM payments WHERE id = ${paid.paymentId} FOR UPDATE NOWAIT`;
+      },
+      { timeout: 20_000 },
+    );
+    await settling;
+    const settled = await h.prisma.refund.findFirstOrThrow({ where: { orderId: paid.orderId } });
+    expect(settled.status).toBe('SUCCEEDED');
+  });
+
   it('needs order:refund — STAFF and FULFILLMENT are refused, customers are not admins; an unpaid order has nothing to refund', async () => {
     const item = await createSellable(h.prisma, availability, { stock: [8] });
     const paid = await paidOrder(item, 4);
@@ -784,6 +817,40 @@ describe('cancelling a paid order', () => {
     ).toBe('SUCCEEDED');
     // A cancelled order stays CANCELLED once its refund settles.
     expect((await order(paid.orderId)).status).toBe('CANCELLED');
+  });
+
+  it('tells the supplier: an unsent work order is withdrawn, a sent one is followed by a cancellation (hardening 3)', async () => {
+    const item = await createSellable(h.prisma, availability, { stock: [8] });
+    const address = `cancel-${RUN_TOKEN}@supplier.test`;
+    await supplierFor(item.locations[0]!.id, address);
+
+    // Cancelled before the outbox ran: the supplier never hears of it.
+    const early = await paidOrder(item, 4);
+    await cancel(early.orderId).expect(200);
+    const earlyMail = await h.prisma.emailOutbox.findMany({
+      where: { orderId: early.orderId, toAddress: address },
+    });
+    expect(earlyMail.map((m) => [m.kind, m.status])).toEqual([['supplier_order', 'FAILED']]);
+    expect(earlyMail[0]!.lastError).toMatch(/Withdrawn/);
+    expect(earlyMail[0]!.sentAt).toBeNull();
+
+    // Cancelled after the work order went out: a cancellation follows it, once.
+    const late = await paidOrder(item, 4);
+    await drainOutbox();
+    const key = newKey();
+    await cancel(late.orderId, key).expect(200);
+    await cancel(late.orderId, key).expect(200);
+    const lateMail = await h.prisma.emailOutbox.findMany({
+      where: { orderId: late.orderId, toAddress: address },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(lateMail.map((m) => [m.kind, m.status])).toEqual([
+      ['supplier_order', 'SENT'],
+      ['supplier_order_cancelled', 'PENDING'],
+    ]);
+    expect(lateMail[1]!.textBody).toContain(`#${late.orderNumber}`);
+    expect(lateMail[1]!.textBody).toMatch(/do not ship/);
+    expect(lateMail[1]!.textBody).not.toMatch(/\$|USD/);
   });
 
   it('refuses once anything has shipped', async () => {
@@ -1308,5 +1375,32 @@ describe('database invariants (M7)', () => {
     await expect(
       h.prisma.discountCode.create({ data: { code: 'lower-case', kind: 'FIXED', value: 100 } }),
     ).rejects.toThrow(/discount_codes_code_format/);
+
+    // Hardening 3: an order's money adds up, and so does each line's.
+    const placed = await order(paid.orderId);
+    await expect(
+      h.prisma.order.update({
+        where: { id: paid.orderId },
+        data: { totalMinor: placed.totalMinor - 1 },
+      }),
+    ).rejects.toThrow(/orders_totals_add_up/);
+    await expect(
+      h.prisma.order.update({
+        where: { id: paid.orderId },
+        data: { taxMinor: placed.taxMinor + 100 },
+      }),
+    ).rejects.toThrow(/orders_totals_add_up/);
+    const line = await h.prisma.orderLine.findFirstOrThrow({ where: { orderId: paid.orderId } });
+    await expect(
+      h.prisma.orderLine.update({ where: { id: line.id }, data: { unitPriceMinor: 1 } }),
+    ).rejects.toThrow(/order_lines_total_is_quantity_times_price/);
+    // A consistent change is still allowed (the checks are not a freeze).
+    await h.prisma.order.update({
+      where: { id: paid.orderId },
+      data: {
+        shippingMinor: placed.shippingMinor + 100,
+        totalMinor: placed.totalMinor + 100,
+      },
+    });
   });
 });

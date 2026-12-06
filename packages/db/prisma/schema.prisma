@@ -1274,7 +1274,7 @@ enum EmailStatus {
 /// the provider's idempotency key. Never sent from a request.
 model EmailOutbox {
   id                String      @id @default(cuid())
-  /// order_confirmation, supplier_order, shipment_shipped, refund_issued, password_reset, email_verification, alert
+  /// order_confirmation, supplier_order, supplier_order_cancelled, shipment_shipped, refund_issued, password_reset, email_verification, alert
   kind              String
   /// One row per logical email: a replayed cause writes nothing new.
   dedupeKey         String      @unique @map("dedupe_key")

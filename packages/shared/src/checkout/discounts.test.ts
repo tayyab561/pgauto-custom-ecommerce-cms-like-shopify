@@ -59,6 +59,11 @@ describe('discount codes', () => {
     expect(discountProblem(rule({ minSubtotalMinor: 50_000 }), ctx(50_000))).toBeNull();
   });
 
+  it('states the minimum spend through the money utils, not float arithmetic (hardening 3)', () => {
+    const problem = discountProblem(rule({ minSubtotalMinor: 12_345 }), ctx(100));
+    expect(problem?.message).toBe('Spend at least $123.45 to use this code');
+  });
+
   it('matches codes case-insensitively', () => {
     expect(normalizeDiscountCode('  save10 ')).toBe('SAVE10');
   });

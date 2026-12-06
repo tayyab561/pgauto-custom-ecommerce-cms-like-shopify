@@ -111,6 +111,7 @@ Status is derived from the shipments by `recomputeFulfillment`. Cancelled shipme
 1. Locks the order, then the paying payment.
 2. Cancels the PENDING shipments.
 3. Writes `RESTOCK` ledger rows for their units. These are capped at what the order's `SALE` rows took at that warehouse, minus anything already restocked.
+   - Tells the supplier (hardening pass 3): a work order still unsent in the outbox (`attempts = 0`) is withdrawn (FAILED, "Withdrawn: …"); one already sent or being sent is followed by a `supplier_order_cancelled` email to the same address.
 4. Sets the order CANCELLED with `cancelled_at`.
 5. Refunds everything still refundable as a STAFF refund.
 6. Audits `order.cancelled`.

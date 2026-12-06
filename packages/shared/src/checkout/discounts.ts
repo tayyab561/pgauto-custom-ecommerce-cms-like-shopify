@@ -1,4 +1,4 @@
-import { type Money, minMoney, money, percentageOf } from '../money';
+import { type Money, format, minMoney, money, percentageOf } from '../money';
 
 /**
  * Discount codes as pure rules (M7, ADR 0002 v1: basic codes only —
@@ -60,7 +60,7 @@ export function discountProblem(
   if (rule.minSubtotalMinor !== null && context.subtotal.amountMinor < rule.minSubtotalMinor) {
     return {
       code: 'MIN_SUBTOTAL',
-      message: `Spend at least ${(rule.minSubtotalMinor / 100).toFixed(2)} ${rule.currency} to use this code`,
+      message: `Spend at least ${format(money(rule.minSubtotalMinor, rule.currency))} to use this code`,
     };
   }
   return null;

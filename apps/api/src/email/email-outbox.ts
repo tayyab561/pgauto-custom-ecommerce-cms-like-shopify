@@ -6,6 +6,7 @@ type Tx = Prisma.TransactionClient;
 export type EmailKind =
   | 'order_confirmation'
   | 'supplier_order'
+  | 'supplier_order_cancelled'
   | 'shipment_shipped'
   | 'refund_issued'
   | 'password_reset'

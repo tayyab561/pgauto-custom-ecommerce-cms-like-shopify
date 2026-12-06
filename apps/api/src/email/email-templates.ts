@@ -207,6 +207,28 @@ export function supplierOrderEmail(data: SupplierOrderData): RenderedEmail {
   return { subject, text, html };
 }
 
+/**
+ * Withdraws a dropship work order the supplier has already been sent: the
+ * order was cancelled before anything shipped (hardening pass 3). Without it
+ * the supplier ships goods we have refunded and restocked.
+ */
+export function supplierOrderCancelledEmail(data: {
+  orderNumber: number;
+  supplierName: string;
+  warehouseCode: string | null;
+  lines: Array<{ title: string; sku: string; quantity: number }>;
+}): RenderedEmail {
+  const subject = `CANCELLED: dropship order #${data.orderNumber}${data.warehouseCode ? ` (${data.warehouseCode})` : ''}`;
+  const intro = `${STORE_NAME} order #${data.orderNumber} has been cancelled. Please do not ship it. If it has already left, reply with the carrier and tracking number.`;
+  const lineText = data.lines.map((l) => `${l.quantity} × our SKU ${l.sku} — ${l.title}`);
+  const text = [`Hello ${data.supplierName},`, '', intro, '', ...lineText].join('\n');
+  const html = layout(
+    subject,
+    paragraph(`Hello ${data.supplierName},`) + paragraph(intro) + block(lineText),
+  );
+  return { subject, text, html };
+}
+
 export function shipmentShippedEmail(data: {
   orderNumber: number;
   carrier: string;

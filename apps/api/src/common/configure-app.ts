@@ -9,6 +9,34 @@ import { ErrorFilter } from './error.filter';
  * headers production serves — a filter registered only in main.ts would be
  * untested.
  */
+/**
+ * Which peers may tell the API the client's address in `X-Forwarded-For`
+ * (Express `trust proxy`). Hardening pass 3: this was `1` — trust whatever
+ * connected, one hop — so anyone reaching the API port directly could put
+ * any address in the header and get a fresh rate-limit bucket per request.
+ *
+ * Default: only proxies on a private network (Caddy, the Next.js storefront)
+ * are trusted. Express walks the header from the right, skipping trusted
+ * addresses, so Caddy → API and Caddy → Next → API both resolve to the
+ * address Caddy wrote, with no hop count to keep in step with the topology.
+ * Next's rewrite proxy forwards the header untouched (it adds no entry), so
+ * the edge must overwrite a client-sent X-Forwarded-For — Caddy does by
+ * default — and neither the Next nor the API port may be public.
+ *
+ * `TRUST_PROXY` overrides it with a comma-separated list of addresses,
+ * subnets or Express names (`loopback`, `linklocal`, `uniquelocal`), or a hop
+ * count. "Trust everyone" (`true`, `*`) is refused.
+ */
+export function trustProxySetting(raw: string | undefined): string | number {
+  const value = raw?.trim();
+  if (!value) return 'loopback, linklocal, uniquelocal';
+  if (/^\d+$/.test(value)) return Number(value);
+  if (/^(true|\*)$/i.test(value)) {
+    throw new Error('TRUST_PROXY must name the proxies (addresses or subnets), not trust everyone');
+  }
+  return value;
+}
+
 export function configureApp(app: INestApplication): void {
   app.setGlobalPrefix('api/v1');
   app.use(cookieParser());
@@ -21,8 +49,8 @@ export function configureApp(app: INestApplication): void {
   // Don't advertise the framework.
   express.disable('x-powered-by');
   // Behind a reverse proxy, req.ip must be the client address for rate
-  // limiting and the audit trail to mean anything.
-  express.set('trust proxy', 1);
+  // limiting and the audit trail to mean anything. See trustProxySetting.
+  express.set('trust proxy', trustProxySetting(process.env.TRUST_PROXY));
 
   // The API serves JSON (and CSV exports), never HTML, so these headers cost
   // nothing and close off sniffing, framing and referrer leaks. Written by
