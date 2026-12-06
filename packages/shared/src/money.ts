@@ -124,3 +124,16 @@ export function allocate(total: Money, parts: readonly Money[]): Money[] {
   }
   return shares.map((s) => money(s.floor, total.currency));
 }
+
+/**
+ * A plain decimal string ("199.99") for machine-readable markup: schema.org
+ * `price` and the GMC feed want a number without a currency symbol. Built from
+ * the integer digits, never a float, so 29 cents is "0.29" and not
+ * "0.28999…". Two decimal places: this store sells in USD only.
+ */
+export function toDecimalString(m: Money): string {
+  assertInteger(m.amountMinor);
+  const digits = String(Math.abs(m.amountMinor)).padStart(3, '0');
+  const sign = m.amountMinor < 0 ? '-' : '';
+  return `${sign}${digits.slice(0, -2)}.${digits.slice(-2)}`;
+}

@@ -147,3 +147,22 @@ export function orderTotals(input: {
     total: add(add(subtract(subtotal, discount), input.shipping), input.tax),
   };
 }
+
+/**
+ * The quantities a shopper may pick for a line, smallest first: min,
+ * min + step, … up to MAX_LINE_QUANTITY, at most `limit` of them. The
+ * storefront's quantity picker offers exactly these, so it can only ask for
+ * what `quantityRuleViolation` accepts (the server still checks).
+ */
+export function quantityChoices(rule: QuantityRule, limit = 12): number[] {
+  const step = Math.max(1, rule.quantityStep);
+  const choices: number[] = [];
+  for (
+    let q = Math.max(1, rule.minQuantity);
+    q <= MAX_LINE_QUANTITY && choices.length < limit;
+    q += step
+  ) {
+    choices.push(q);
+  }
+  return choices;
+}

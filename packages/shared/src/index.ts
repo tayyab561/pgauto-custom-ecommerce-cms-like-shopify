@@ -19,3 +19,5 @@ export * from './schemas/checkout';
 export * from './schemas/payments';
 export * from './checkout/discounts';
 export * from './schemas/orders';
+export * from './schemas/storefront';
+export * from './storefront/structured-data';

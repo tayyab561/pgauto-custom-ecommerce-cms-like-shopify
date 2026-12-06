@@ -48,6 +48,15 @@ export function verifyOrderStatusToken(orderId: string, token: string): boolean 
   return expected.length === given.length && timingSafeEqual(expected, given);
 }
 
+/**
+ * The storefront path of an order's status page. Also handed to the shopper
+ * who placed the order (checkout view, place-order response) so the payment
+ * step can return there; they receive the same link by email anyway.
+ */
+export function orderStatusPath(orderId: string): string {
+  return `/orders/status/${orderId}/${orderStatusToken(orderId)}`;
+}
+
 export function orderStatusUrl(orderId: string): string {
-  return `${storefrontUrl()}/orders/status/${orderId}/${orderStatusToken(orderId)}`;
+  return `${storefrontUrl()}${orderStatusPath(orderId)}`;
 }

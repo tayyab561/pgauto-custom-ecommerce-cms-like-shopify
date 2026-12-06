@@ -172,6 +172,9 @@ model Product {
 
   @@index([brandId])
   @@index([status, publishedAt])
+  // M8 search: trigram index for substring and typo-tolerant title matches
+  // (ILIKE, `<%`). Needs the pg_trgm extension, created in the migration.
+  @@index([title(ops: raw("gin_trgm_ops"))], type: Gin, map: "products_title_trgm_idx")
   @@map("products")
 }
 

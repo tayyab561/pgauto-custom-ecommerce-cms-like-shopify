@@ -57,6 +57,7 @@ import {
   type TaxResult,
 } from './tax';
 import type { Shopper } from './shopper';
+import { orderStatusPath } from '../email/email-config';
 
 type Tx = Prisma.TransactionClient;
 
@@ -760,6 +761,8 @@ export class CheckoutService {
       id: checkout.id,
       status: checkout.status,
       orderId: checkout.orderId,
+      // The placing shopper's way back to their order (M8 payment return URL).
+      orderStatusPath: checkout.orderId ? orderStatusPath(checkout.orderId) : null,
       email: checkout.email,
       shippingAddress: checkout.shippingAddress,
       billingAddress: checkout.billingAddress,
@@ -824,6 +827,7 @@ export class CheckoutService {
     });
     return {
       ...order,
+      statusPath: orderStatusPath(order.id),
       paymentDueBy: order.placedAt
         ? new Date(order.placedAt.getTime() + ORDER_PAYMENT_WINDOW_MINUTES * 60_000)
         : null,
