@@ -1,5 +1,6 @@
-import { money, toDecimalString } from '../money';
+import { toDecimalString } from '../money';
 import { schemaOrgAvailability } from '../inventory/availability';
+import { offerPackSize, offerPrice, offerUrl } from './offer';
 import type { StorefrontProductDetail } from '../schemas/storefront';
 
 /**
@@ -13,8 +14,10 @@ import type { StorefrontProductDetail } from '../schemas/storefront';
  * Rules that keep Merchant Center happy:
  *   - an UNAVAILABLE variant gets no Offer (and no price) at all;
  *   - `price` is a plain decimal built from integer cents (`toDecimalString`);
- *   - a minimum order quantity (wheels: 4) is stated as `eligibleQuantity`,
- *     because the price is per unit but the cart sells sets.
+ *   - a set (wheels: minimum 4) is offered as the set: `price` is the set
+ *     price and `eligibleQuantity` says how many units it buys. The GMC feed
+ *     advertises the same set price as a multipack (M9) — both go through
+ *     `offerPrice` / `offerUrl`, so page markup and feed can't disagree.
  */
 
 type JsonLd = Record<string, unknown>;
@@ -36,20 +39,24 @@ export function productJsonLd(
     const offer: JsonLd = {
       '@type': 'Offer',
       sku: variant.sku,
-      url: product.variants.length > 1 ? `${options.url}?variant=${variant.id}` : options.url,
-      price: toDecimalString(money(variant.priceMinor, variant.currency)),
+      url: offerUrl(options.url, variant.id, product.variants.length),
+      price: toDecimalString(
+        offerPrice({
+          priceMinor: variant.priceMinor,
+          currency: variant.currency,
+          minQuantity: product.minQuantity,
+        }),
+      ),
       priceCurrency: variant.currency,
       availability,
       itemCondition: 'https://schema.org/NewCondition',
     };
     if (variant.gtin) offer.gtin = variant.gtin;
     if (variant.mpn) offer.mpn = variant.mpn;
-    if (product.minQuantity > 1) {
-      offer.eligibleQuantity = {
-        '@type': 'QuantitativeValue',
-        minValue: product.minQuantity,
-        unitCode: 'C62',
-      };
+    const pack = offerPackSize(product);
+    if (pack > 1) {
+      // The price above buys exactly this many units (one set).
+      offer.eligibleQuantity = { '@type': 'QuantitativeValue', value: pack, unitCode: 'C62' };
     }
     return [offer];
   });

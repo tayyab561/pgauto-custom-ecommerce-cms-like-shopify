@@ -14,3 +14,4 @@ export * from './schemas/orders';
 export * from './schemas/auth';
 export * from './schemas/storefront';
 export * from './storefront/structured-data';
+export * from './storefront/offer';

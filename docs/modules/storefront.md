@@ -215,8 +215,10 @@ Protection is the reverse proxy and the bounded queries.
   only `?page=N` for page 2+ (sort and filters would be duplicates).
 - **JSON-LD:** `Product` with `brand`, `image`, identifiers, and one `Offer`
   per purchasable variant (`price` as a decimal string from integer cents via
-  `toDecimalString`, `priceCurrency`, `availability`, `itemCondition`,
-  `eligibleQuantity` minimum 4 for wheels because the price is per unit).
+  `toDecimalString`, `priceCurrency`, `availability`, `itemCondition`). For
+  wheels the offer is the set: `price` is the set price and `eligibleQuantity`
+  is `{value: 4}` — changed in M9 so the JSON-LD and the GMC feed advertise the
+  same price through the shared `offerPrice` ([gmc-feed.md](gmc-feed.md)).
   `BreadcrumbList` from the same list as the visible breadcrumbs.
 - **sitemap.xml** from `/storefront/sitemap`; **robots.txt** disallows
   `/api/`, `/cart`, `/checkout`, `/account`, `/orders/`, `/search`.

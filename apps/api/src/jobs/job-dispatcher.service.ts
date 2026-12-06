@@ -8,6 +8,7 @@ import { SupplierSyncService } from '../inventory/supplier-sync.service';
 import { CheckoutService } from '../checkout/checkout.service';
 import { PaymentsService } from '../payments/payments.service';
 import { EmailService } from '../email/email.service';
+import { GmcFeedService } from '../feeds/gmc-feed.service';
 
 /**
  * Routes a queued job to the service that does the work.
@@ -27,6 +28,7 @@ export class JobDispatcherService {
     private readonly checkouts: CheckoutService,
     private readonly payments: PaymentsService,
     private readonly email: EmailService,
+    private readonly feeds: GmcFeedService,
   ) {}
 
   async dispatch(jobName: string, data: unknown): Promise<unknown> {
@@ -106,6 +108,14 @@ export class JobDispatcherService {
       case JOB_NAMES.sendEmails: {
         parseJobPayload(jobName, data);
         return this.email.sendDue();
+      }
+      case JOB_NAMES.generateGmcFeed: {
+        const { trigger, actorId } = parseJobPayload(jobName, data);
+        // A manual run acts as whoever asked, reloaded now (a deactivated
+        // admin's request is refused); the service re-checks feed:publish.
+        const actor = await this.jobActors.resolve(actorId, 'gmc-feed-worker');
+        const run = await this.feeds.generate(trigger, actor);
+        return { status: run.status, itemCount: run.itemCount };
       }
     }
   }

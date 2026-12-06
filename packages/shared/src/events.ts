@@ -198,6 +198,23 @@ export interface DomainEventMap {
   'shipping_rate.created': { shippingRateId: string; name: string };
   'shipping_rate.updated': { shippingRateId: string; name: string };
   'shipping_rate.deleted': { shippingRateId: string; name: string };
+  // M9 — GMC feed. One `feed.generated` per generation run, whatever came of it.
+  'feed.generated': {
+    feedRunId: string;
+    status: 'PUBLISHED' | 'HALTED' | 'UNCHANGED' | 'FAILED';
+    itemCount: number;
+  };
+  /** A feed became the one served to Merchant Center. */
+  'feed.published': {
+    feedRunId: string;
+    itemCount: number;
+    /** True when an owner/admin published a halted run on purpose. */
+    acknowledged: boolean;
+  };
+  /** `kinds` are FeedAnomalyKind values; `anomalies` the readable messages. */
+  'feed.halted': { feedRunId: string; kinds: string[]; anomalies: string[] };
+  /** Published, but something an operator should look at (price swings, exclusions). */
+  'feed.warned': { feedRunId: string; kinds: string[]; anomalies: string[] };
 }
 
 /**

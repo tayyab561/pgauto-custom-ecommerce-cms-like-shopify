@@ -19,6 +19,7 @@ export const QUEUE_NAMES = {
   supplierSync: 'supplier-sync',
   payments: 'payments',
   email: 'email',
+  feeds: 'feeds',
 } as const;
 
 export type QueueName = (typeof QUEUE_NAMES)[keyof typeof QUEUE_NAMES];
@@ -35,6 +36,7 @@ export const JOB_NAMES = {
   releaseExpiredReservations: 'inventory.release-expired-reservations',
   reconcilePayments: 'payments.reconcile',
   sendEmails: 'email.send',
+  generateGmcFeed: 'feeds.generate-gmc',
 } as const;
 
 const id = z.string().min(1).max(64);
@@ -127,6 +129,22 @@ export type ReconcilePaymentsJob = z.infer<typeof reconcilePaymentsJobSchema>;
 export const sendEmailsJobSchema = z.object({}).strict();
 export type SendEmailsJob = z.infer<typeof sendEmailsJobSchema>;
 
+/**
+ * Builds the Merchant Center feed from the availability snapshots, validates
+ * it, diffs it against the published one and publishes it unless an anomaly
+ * halts it (M9). Queued a minute after catalog/availability changes, hourly,
+ * and on request. Carries only *why* and *who*: the worker reloads the
+ * requester (null = the system), and the run itself decides everything from
+ * the database — a forged job can at worst regenerate the feed.
+ */
+export const generateGmcFeedJobSchema = z
+  .object({
+    trigger: z.enum(['change', 'schedule', 'manual']),
+    actorId: id.nullable(),
+  })
+  .strict();
+export type GenerateGmcFeedJob = z.infer<typeof generateGmcFeedJobSchema>;
+
 export interface JobPayloadMap {
   [JOB_NAMES.generateDerivatives]: GenerateDerivativesJob;
   [JOB_NAMES.cleanupOrphans]: CleanupOrphansJob;
@@ -139,6 +157,7 @@ export interface JobPayloadMap {
   [JOB_NAMES.releaseExpiredReservations]: ReleaseExpiredReservationsJob;
   [JOB_NAMES.reconcilePayments]: ReconcilePaymentsJob;
   [JOB_NAMES.sendEmails]: SendEmailsJob;
+  [JOB_NAMES.generateGmcFeed]: GenerateGmcFeedJob;
 }
 
 export type JobName = keyof JobPayloadMap;
@@ -155,6 +174,7 @@ export const JOB_SCHEMAS: { [K in JobName]: z.ZodType<JobPayloadMap[K]> } = {
   [JOB_NAMES.releaseExpiredReservations]: releaseExpiredReservationsJobSchema,
   [JOB_NAMES.reconcilePayments]: reconcilePaymentsJobSchema,
   [JOB_NAMES.sendEmails]: sendEmailsJobSchema,
+  [JOB_NAMES.generateGmcFeed]: generateGmcFeedJobSchema,
 };
 
 export class InvalidJobPayloadError extends Error {

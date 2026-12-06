@@ -29,8 +29,9 @@ function backoffMs(attempts: number): number {
  * accepted a message but before it was marked SENT, the retry carries the
  * same idempotency key and the provider returns the first message.
  *
- * Also turns two operator events into alert emails (STORE_ALERT_EMAIL): a
- * supplier sync halted by the anomaly check, and a payment dispute opened.
+ * Also turns operator events into alert emails (STORE_ALERT_EMAIL): a
+ * supplier sync halted by the anomaly check, a payment dispute opened, and a
+ * GMC feed halted or published with warnings (M9).
  */
 @Injectable()
 export class EmailService implements OnModuleInit {
@@ -53,6 +54,29 @@ export class EmailService implements OnModuleInit {
         ...anomalies.map((a) => `- ${a}`),
         'Review the run in the admin before uploading again.',
       ]);
+    });
+    // M9: one alert per kind of feed problem per day, not one per run — the
+    // feed is rebuilt after every change and hourly.
+    this.events.on('feed.halted', (event) => {
+      const { feedRunId, kinds, anomalies } = event.payload;
+      void this.alert(`feed_halted:${today()}:${kinds.join(',')}`, 'GMC feed halted', [
+        'A new Merchant Center feed was not published; the previous one is still being served.',
+        `Feed run: ${feedRunId}`,
+        ...anomalies.map((a) => `- ${a}`),
+        'Review the run in the admin. If the removals are intended, publish it from there.',
+      ]);
+    });
+    this.events.on('feed.warned', (event) => {
+      const { feedRunId, kinds, anomalies } = event.payload;
+      void this.alert(
+        `feed_warned:${today()}:${kinds.join(',')}`,
+        'GMC feed published with warnings',
+        [
+          'The Merchant Center feed was published, but needs a look.',
+          `Feed run: ${feedRunId}`,
+          ...anomalies.map((a) => `- ${a}`),
+        ],
+      );
     });
     this.events.on('dispute.opened', (event) => {
       const d = event.payload;
@@ -193,4 +217,9 @@ export class EmailService implements OnModuleInit {
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+/** UTC date, for once-a-day alert dedupe keys. */
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
 }

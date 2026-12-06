@@ -4,7 +4,7 @@ Status: complete. Schema lives in
 [packages/db/prisma/schema.prisma](../../packages/db/prisma/schema.prisma);
 migrations in `packages/db/prisma/migrations/`.
 
-47 tables. Four of them came with M4 (see [inventory.md](inventory.md)), three with M5 (see [cart-checkout.md](cart-checkout.md)), one with M6 (see [payments.md](payments.md)) and five with M7 (`discount_codes`, `discount_redemptions`, `payment_disputes`, `email_outbox`, `customer_tokens`; see [orders.md](orders.md)). Every rule in this document is enforced by
+48 tables. Four of them came with M4 (see [inventory.md](inventory.md)), three with M5 (see [cart-checkout.md](cart-checkout.md)), one with M6 (see [payments.md](payments.md)), five with M7 (`discount_codes`, `discount_redemptions`, `payment_disputes`, `email_outbox`, `customer_tokens`; see [orders.md](orders.md)) and one with M9 (`feed_runs`; see [gmc-feed.md](gmc-feed.md)). Every rule in this document is enforced by
 [`src/schema.test.ts`](../../packages/db/src/schema.test.ts), which introspects
 the real Postgres schema rather than the Prisma file — a future migration that
 breaks a convention fails the suite.
@@ -76,6 +76,7 @@ erDiagram
     discount_codes |o--o{ checkouts : "applied to"
     orders |o--o{ email_outbox : "emails"
     customers ||--o{ customer_tokens : "issued"
+    feed_runs |o..o{ feed_runs : "compared with (value, no FK)"
     orders ||..o{ inventory_ledger_entries : "sold by SALE rows (value, no FK)"
 
     products {
@@ -199,6 +200,15 @@ erDiagram
         enum status "PENDING SENT FAILED"
         int attempts
         boolean sensitive "bodies erased once sent"
+    }
+    feed_runs {
+        string id PK
+        enum status "PUBLISHED HALTED UNCHANGED FAILED"
+        int item_count
+        string storage_key "XML in object storage"
+        string items_key "item list (JSON) for the next diff"
+        datetime published_at "served = latest; CHECK set iff PUBLISHED"
+        datetime acknowledged_at "halted run published on purpose"
     }
     customer_tokens {
         string id PK

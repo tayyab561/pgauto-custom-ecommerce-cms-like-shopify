@@ -21,3 +21,6 @@ export * from './checkout/discounts';
 export * from './schemas/orders';
 export * from './schemas/storefront';
 export * from './storefront/structured-data';
+export * from './storefront/offer';
+export * from './feed/gmc';
+export * from './schemas/feeds';

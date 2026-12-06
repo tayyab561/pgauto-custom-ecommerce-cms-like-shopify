@@ -49,7 +49,11 @@ export class QueueService implements OnModuleDestroy {
     queueName: QueueName,
     jobName: K,
     payload: JobPayloadMap[K],
-    overrides: { attempts?: number } = {},
+    /**
+     * `jobId`: BullMQ ignores an add whose id already exists, which is how a
+     * burst of events becomes one job. `delay` in milliseconds.
+     */
+    overrides: { attempts?: number; jobId?: string; delay?: number } = {},
   ): Promise<string | undefined> {
     // Validated on the way in as well as on the way out, so a bad payload
     // fails at the caller with a stack trace instead of later in the worker.

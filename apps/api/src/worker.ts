@@ -14,8 +14,8 @@ import { QueueService } from './common/queue.service';
  * Runs the work that must never occupy a web request — image derivative
  * generation, CSV import analysis/apply, supplier sync (dry run, apply,
  * rollback), availability refresh, reservation expiry, payment reconcile
- * (refunds, voids, tax records and reversals), transactional email, and
- * scheduled cleanup. It boots the
+ * (refunds, voids, tax records and reversals), transactional email, the
+ * GMC feed, and scheduled cleanup. It boots the
  * full Nest application context so jobs use exactly the same services,
  * permission checks, and audit trail as HTTP callers. Payload validation and
  * actor resolution live in JobDispatcherService.
@@ -43,6 +43,7 @@ async function bootstrap(): Promise<void> {
     QUEUE_NAMES.supplierSync,
     QUEUE_NAMES.payments,
     QUEUE_NAMES.email,
+    QUEUE_NAMES.feeds,
   ].map(
     (queueName) =>
       new Worker(queueName, async (job) => dispatcher.dispatch(job.name, job.data), options),
@@ -112,6 +113,17 @@ async function bootstrap(): Promise<void> {
     { pattern: '* * * * *' },
     JOB_NAMES.sendEmails,
     {},
+  );
+
+  // GMC feed (M9): rebuilt a minute after catalog/availability changes (see
+  // GmcFeedListener); this hourly run catches what no event announces, such
+  // as a product reaching its publish time.
+  await queues.schedule(
+    QUEUE_NAMES.feeds,
+    'gmc-feed-hourly',
+    { pattern: '7 * * * *' },
+    JOB_NAMES.generateGmcFeed,
+    { trigger: 'schedule', actorId: null },
   );
 
   logger.log(`Worker ready. Queues: ${Object.values(QUEUE_NAMES).join(', ')}`);

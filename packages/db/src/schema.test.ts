@@ -62,6 +62,7 @@ describe('schema conventions', () => {
         'discount_codes',
         'discount_redemptions',
         'email_outbox',
+        'feed_runs',
         'import_runs',
         'inventory_items',
         'inventory_ledger_entries',

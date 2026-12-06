@@ -1324,3 +1324,54 @@ model CustomerToken {
   @@index([customerId, purpose])
   @@map("customer_tokens")
 }
+
+// ---------------------------------------------------------------------------
+// GMC feed  (M9 — see docs/modules/gmc-feed.md)
+// ---------------------------------------------------------------------------
+
+enum FeedRunStatus {
+  PUBLISHED
+  HALTED
+  UNCHANGED
+  FAILED
+
+  @@map("feed_run_status")
+}
+
+/// One generation of the Merchant Center feed and what became of it. The
+/// served feed is the PUBLISHED run with the latest published_at; its XML
+/// and item list live in object storage (storage_key / items_key). A HALTED
+/// run keeps its files so it can be reviewed and, by an owner or admin,
+/// published on purpose. UNCHANGED runs matched the served feed and store
+/// nothing. Not append-only: files of old runs are pruned (keys set null).
+model FeedRun {
+  id             String        @id @default(cuid())
+  status         FeedRunStatus
+  trigger        String
+  itemCount      Int           @default(0) @map("item_count")
+  excludedCount  Int           @default(0) @map("excluded_count")
+  warningCount   Int           @default(0) @map("warning_count")
+  addedCount     Int           @default(0) @map("added_count")
+  removedCount   Int           @default(0) @map("removed_count")
+  changedCount   Int           @default(0) @map("changed_count")
+  anomalies      Json?
+  report         Json?
+  storageKey     String?       @map("storage_key")
+  itemsKey       String?       @map("items_key")
+  checksum       String?
+  bytes          Int?
+  failureNote    String?       @map("failure_note")
+  /// The run this one was diffed against (the served feed at the time).
+  comparedWithId String?       @map("compared_with_id")
+  actorId        String?       @map("actor_id")
+  actorEmail     String?       @map("actor_email")
+  publishedAt    DateTime?     @map("published_at")
+  acknowledgedAt DateTime?     @map("acknowledged_at")
+  acknowledgedBy String?       @map("acknowledged_by")
+  createdAt      DateTime      @default(now()) @map("created_at")
+  updatedAt      DateTime      @updatedAt @map("updated_at")
+
+  @@index([status, publishedAt])
+  @@index([createdAt])
+  @@map("feed_runs")
+}

@@ -126,15 +126,16 @@ describe('productJsonLd', () => {
     expect(offers).toHaveLength(2);
     expect(offers[0]).toMatchObject({
       sku: 'APX-189',
-      price: '299.99',
+      // A set of 4 is the smallest purchasable quantity: the offer is the set.
+      price: '1199.96',
       priceCurrency: 'USD',
       availability: 'https://schema.org/InStock',
       gtin: '00012345678905',
       url: `${url}?variant=v1`,
-      eligibleQuantity: { minValue: 4 },
+      eligibleQuantity: { value: 4, unitCode: 'C62' },
     });
     expect(offers[1]).toMatchObject({
-      price: '319.99',
+      price: '1279.96',
       availability: 'https://schema.org/OutOfStock',
     });
   });
