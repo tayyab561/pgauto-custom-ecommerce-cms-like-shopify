@@ -16,8 +16,20 @@ RUN corepack enable
 WORKDIR /app
 
 FROM base AS build
+# Dependencies first, from the manifests alone: this layer is reused by every
+# release that leaves the lockfile alone, and the package store is a build
+# cache, so a source-only release downloads nothing. With source copied
+# first, every release fetched all ~750 packages again, and a slow registry
+# failed the release (local dry run, 2026-12-06).
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY apps/api/package.json apps/api/
+COPY apps/admin/package.json apps/admin/
+COPY apps/storefront/package.json apps/storefront/
+COPY packages/db/package.json packages/db/
+COPY packages/shared/package.json packages/shared/
+RUN --mount=type=cache,id=pgautohub-pnpm-store,target=/pnpm/store \
+    pnpm install --frozen-lockfile --store-dir /pnpm/store
 COPY . .
-RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @pgautohub/db exec prisma generate
 # The storefront's rewrites are fixed at build time. Inside every store's
 # compose project the API answers at http://api:4000, so this is the same for

@@ -20,11 +20,20 @@ store_env_files() {
 }
 
 # docker compose for one store. Needs IMAGE for app services.
+# DEPLOY_COMPOSE_EXTRA: extra compose files (space-separated, relative to the
+# repo), e.g. deploy/local/store.override.yml for a local dry run. Unset on
+# a real server.
 store_compose() {
-  local env_file="$1"; shift
+  # Absolute: compose resolves `env_file:` against the compose file's folder,
+  # so a relative path given on the command line broke restore.sh after the
+  # database was already replaced (local dry run, 2026-12-06).
+  local env_file
+  env_file="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; shift
+  local files=(-f "$DEPLOY_DIR/store/compose.yml") extra
+  for extra in ${DEPLOY_COMPOSE_EXTRA:-}; do files+=(-f "$REPO_DIR/$extra"); done
   STORE_ENV_FILE="$env_file" docker compose \
     -p "$(env_value "$env_file" STORE_ID)" \
-    -f "$DEPLOY_DIR/store/compose.yml" \
+    "${files[@]}" \
     --env-file "$env_file" "$@"
 }
 

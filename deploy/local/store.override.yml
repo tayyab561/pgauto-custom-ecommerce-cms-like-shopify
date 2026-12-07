@@ -1,0 +1,19 @@
+# Local dry run only (docs/modules/pre-launch.md, "Local dry run"): adds an
+# S3 server inside the store's project so a store runs on one PC with no
+# cloud account. Production stores use provider S3 instead.
+#
+#   DEPLOY_COMPOSE_EXTRA=deploy/local/store.override.yml deploy/scripts/release.sh <ref>
+
+services:
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?}
+    volumes: [miniodata:/data]
+    networks: [data]
+    restart: unless-stopped
+
+volumes:
+  miniodata:

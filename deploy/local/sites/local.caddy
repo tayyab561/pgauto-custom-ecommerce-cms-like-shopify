@@ -1,0 +1,45 @@
+# Local dry run of store "local" (deploy/stores/local.env). Same routing as a
+# real site file (sites/pgautohub.caddy), on *.localhost with Caddy's local CA.
+
+pgautohub.localhost {
+	tls internal
+	import proxy_defaults local-shop
+
+	@api path /api/v1/webhooks/* /api/v1/feeds/gmc.xml /api/v1/health /api/v1/health/ready
+	handle @api {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy local-api-1:4000 {
+			import upstream_headers
+		}
+	}
+
+	handle {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy local-storefront-1:3000 {
+			import upstream_headers
+		}
+	}
+}
+
+admin.pgautohub.localhost {
+	tls internal
+	import proxy_defaults local-admin
+
+	handle /api/v1/* {
+		request_body {
+			max_size 30MB
+		}
+		reverse_proxy local-api-1:4000 {
+			import upstream_headers
+		}
+	}
+	handle {
+		reverse_proxy local-admin-1:3001 {
+			import upstream_headers
+		}
+	}
+}

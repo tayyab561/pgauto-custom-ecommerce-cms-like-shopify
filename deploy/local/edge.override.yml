@@ -1,0 +1,18 @@
+# Local dry run only: the edge on 8080/8443 with Caddy's own local CA, serving
+# the *.localhost site in deploy/local/sites instead of the real domains.
+#
+#   ACME_EMAIL=dry-run@example.invalid docker compose -p edge -f deploy/edge/compose.yml -f deploy/local/edge.override.yml up -d
+
+services:
+  caddy:
+    ports: !override
+      - '8080:80'
+      - '8443:443'
+    volumes:
+      - ../local/sites:/etc/caddy/sites:ro
+    networks: !override
+      - local-edge
+
+networks:
+  local-edge:
+    external: true

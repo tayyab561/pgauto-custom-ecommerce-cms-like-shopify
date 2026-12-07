@@ -4,7 +4,7 @@
 #   deploy/scripts/restore.sh <store.env> <file.dump> --yes
 #
 # Refuses a dump of another store (its store_identity row names a different
-# STORE_ID); the apps would refuse to start on it anyway. Stops the store's
+# STORE_ID) and a dump with no identity at all. Stops the store's
 # apps, takes a safety dump of the current database, restores with
 # pg_restore --clean, runs pending migrations, and starts the apps again.
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -22,7 +22,14 @@ export IMAGE="${IMAGE:-$(docker inspect -f '{{.Config.Image}}' "$STORE-api-1")}"
 
 dump_store="$(docker exec -i "$PG" pg_restore --data-only --table=store_identity -f - < "$DUMP" \
   | awk '/^COPY .*store_identity/{getline; split($0, f, "\t"); print f[2]; exit}')"
-if [[ -n "$dump_store" && "$dump_store" != "$STORE" ]]; then
+# A dump with no identity row is refused too: every live store's database
+# has one (the API writes it at boot), and without it the apps would claim
+# whatever data the dump holds as this store's (local dry run, 2026-12-06).
+if [[ -z "$dump_store" ]]; then
+  echo "Refusing: this dump has no store identity, so it cannot be shown to be \"$STORE\"'s." >&2
+  exit 1
+fi
+if [[ "$dump_store" != "$STORE" ]]; then
   echo "Refusing: this dump belongs to store \"$dump_store\", not \"$STORE\"." >&2
   exit 1
 fi
