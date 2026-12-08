@@ -17,6 +17,7 @@ function detail(overrides: Partial<StorefrontProductDetail> = {}): StorefrontPro
     slug: 'apex-sm-10',
     title: 'Apex SM-10 Wheel',
     description: 'Flow-formed.',
+    descriptionHtml: '<p>Flow-formed.</p>',
     metaTitle: null,
     metaDescription: null,
     brand: { slug: 'apex', name: 'Apex' },

@@ -102,6 +102,17 @@ export class InventoryService {
     return { levelId: result.levelId, onHand: result.entry.onHandAfter, ledgerEntry: result.entry };
   }
 
+  /** Active locations (a handful), with the supplier that owns a dropship one. One query. */
+  async listLocations(actor: Actor) {
+    this.authz.require(actor, 'inventory:read');
+    const locations = await this.prisma.location.findMany({
+      where: { isActive: true },
+      orderBy: { code: 'asc' },
+      select: { id: true, code: true, name: true, supplier: { select: { id: true, name: true } } },
+    });
+    return { items: locations };
+  }
+
   /** Per-location levels with their variant and location; a fixed number of queries. */
   async listLevels(actor: Actor, query: ListLevelsQuery) {
     this.authz.require(actor, 'inventory:read');
@@ -110,6 +121,7 @@ export class InventoryService {
       ...(query.sku
         ? { inventoryItem: { variant: { sku: { contains: query.sku, mode: 'insensitive' } } } }
         : {}),
+      ...(query.productId ? { inventoryItem: { variant: { productId: query.productId } } } : {}),
     };
     const [total, levels] = await this.prisma.$transaction([
       this.prisma.inventoryLevel.count({ where }),

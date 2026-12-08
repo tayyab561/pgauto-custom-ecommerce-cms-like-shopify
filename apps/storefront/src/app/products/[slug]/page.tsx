@@ -74,14 +74,22 @@ export default async function ProductPage({ params, searchParams }: Props) {
             quantityStep={product.quantityStep}
             initialVariantId={typeof requested === 'string' ? requested : undefined}
           />
-          {product.description && (
+          {product.descriptionHtml ? (
+            <section className="description">
+              <h2>Details</h2>
+              {/* Sanitized with an allowlist when the admin saved it
+                  (apps/api catalog/rich-text.ts); the nonce CSP blocks any
+                  inline script that could still get through. */}
+              <div dangerouslySetInnerHTML={{ __html: product.descriptionHtml }} />
+            </section>
+          ) : product.description ? (
             <section className="description">
               <h2>Details</h2>
               {product.description.split(/\n{2,}/).map((paragraph, i) => (
                 <p key={i}>{paragraph}</p>
               ))}
             </section>
-          )}
+          ) : null}
         </div>
       </article>
     </>

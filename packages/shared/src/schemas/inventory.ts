@@ -46,6 +46,8 @@ export const listLevelsQuerySchema = z.object({
   perPage,
   locationId: id.optional(),
   sku: z.string().trim().min(1).max(64).optional(),
+  /** Every level of one product's variants (the admin product page). */
+  productId: id.optional(),
 });
 export type ListLevelsQuery = z.infer<typeof listLevelsQuerySchema>;
 

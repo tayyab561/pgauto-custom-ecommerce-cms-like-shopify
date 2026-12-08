@@ -1,0 +1,82 @@
+@import 'tailwindcss';
+
+/* shadcn/ui-style tokens (neutral). Components read these through Tailwind's
+   theme, so restyling the admin is a change here, not in every component. */
+@theme {
+  --color-background: #ffffff;
+  --color-foreground: #0f172a;
+  --color-muted: #f1f5f9;
+  --color-muted-foreground: #64748b;
+  --color-border: #e2e8f0;
+  --color-input: #cbd5e1;
+  --color-ring: #0f172a;
+  --color-primary: #0f172a;
+  --color-primary-foreground: #f8fafc;
+  --color-secondary: #f1f5f9;
+  --color-secondary-foreground: #0f172a;
+  --color-destructive: #b91c1c;
+  --color-destructive-foreground: #ffffff;
+  --color-success: #15803d;
+  --color-warning: #b45309;
+  --radius-md: 0.375rem;
+}
+
+body {
+  background: var(--color-muted);
+  color: var(--color-foreground);
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    Roboto,
+    sans-serif;
+}
+
+/* Product descriptions in the editor: what the storefront shows, roughly.
+   Tailwind's preflight strips heading and list styles, so they come back here. */
+.rich-text {
+  line-height: 1.6;
+}
+.rich-text > * + * {
+  margin-top: 0.6em;
+}
+.rich-text h2 {
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+.rich-text h3 {
+  font-size: 1.1rem;
+  font-weight: 600;
+}
+.rich-text h4 {
+  font-weight: 600;
+}
+.rich-text ul {
+  list-style: disc;
+  padding-left: 1.5rem;
+}
+.rich-text ol {
+  list-style: decimal;
+  padding-left: 1.5rem;
+}
+.rich-text a {
+  color: #1d4ed8;
+  text-decoration: underline;
+}
+.rich-text blockquote {
+  border-left: 3px solid var(--color-border);
+  padding-left: 0.75rem;
+  color: var(--color-muted-foreground);
+}
+.rich-text table {
+  border-collapse: collapse;
+}
+.rich-text th,
+.rich-text td {
+  border: 1px solid var(--color-border);
+  padding: 0.25rem 0.5rem;
+}
+.rich-text:empty::before {
+  content: attr(data-placeholder);
+  color: var(--color-muted-foreground);
+}

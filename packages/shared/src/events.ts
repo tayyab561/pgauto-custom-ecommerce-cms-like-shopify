@@ -33,6 +33,8 @@ export interface DomainEventMap {
   'product.deleted': { productId: string; handle: string };
   'product.status_changed': { productId: string; from: string; to: string };
   'variant.updated': { variantId: string; sku: string; changed: string[] };
+  'variant.created': { variantId: string; productId: string; sku: string };
+  'variant.deleted': { variantId: string; productId: string; sku: string };
   'media.uploaded': { mediaAssetId: string; filename: string; bytes: number };
   'media.derivatives_ready': { mediaAssetId: string; derivativeCount: number };
   'media.updated': { mediaAssetId: string };

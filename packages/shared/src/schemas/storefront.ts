@@ -138,6 +138,8 @@ export const storefrontProductDetailSchema = z.object({
   slug: z.string(),
   title: z.string(),
   description: z.string().nullable(),
+  /** Sanitized on write by the API (allowlist); null renders `description` as text. */
+  descriptionHtml: z.string().nullable(),
   metaTitle: z.string().nullable(),
   metaDescription: z.string().nullable(),
   brand: brandRef.nullable(),

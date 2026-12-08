@@ -25,6 +25,13 @@ export class InventoryController {
     private readonly availability: AvailabilityService,
   ) {}
 
+  /** Active stock locations, for the admin's per-location stock editor. */
+  @Get('locations')
+  @RequirePermission('inventory:read')
+  locations(@CurrentActor() actor: Actor) {
+    return this.inventory.listLocations(actor);
+  }
+
   @Get('levels')
   @RequirePermission('inventory:read')
   levels(

@@ -85,6 +85,9 @@ erDiagram
         string slug UK
         enum status
         datetime published_at
+        string description_html "sanitized on write"
+        string product_type
+        string vendor
     }
     variants {
         string id PK

@@ -15,3 +15,7 @@ export * from './schemas/auth';
 export * from './schemas/storefront';
 export * from './storefront/structured-data';
 export * from './storefront/offer';
+// Admin app: forms validate with the API's own schemas, and the role matrix
+// hides controls a role can't use (the API still enforces every permission).
+export * from './schemas/catalog';
+export * from './auth/permissions';

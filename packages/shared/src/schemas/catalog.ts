@@ -18,6 +18,13 @@ export const handleSchema = z
   .max(96)
   .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, 'Handle may contain lowercase letters, digits and hyphens');
 
+export const tagSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(60)
+  .regex(/^[^,]+$/, 'A tag cannot contain a comma');
+
 export const optionTypeSchema = z.object({
   name: z.string().trim().min(1).max(60),
   values: z.array(z.string().trim().min(1).max(60)).min(1).max(50),
@@ -50,7 +57,12 @@ const productFieldsSchema = z.object({
   title: z.string().trim().min(1).max(200),
   handle: handleSchema.optional(),
   description: z.string().max(20_000).nullish(),
+  // Rich text from the admin editor. The API sanitizes it and derives
+  // `description` (plain text) from it; when both are sent, the HTML wins.
+  descriptionHtml: z.string().max(100_000).nullish(),
   brandId: z.string().trim().min(1).nullish(),
+  productType: z.string().trim().min(1).max(100).nullish(),
+  vendor: z.string().trim().min(1).max(100).nullish(),
   status: productStatusSchema,
   publishedAt: z.coerce.date().nullish(),
   metaTitle: z.string().trim().max(200).nullish(),
@@ -59,11 +71,17 @@ const productFieldsSchema = z.object({
   minOrderQuantity: z.number().int().min(1).max(MAX_LINE_QUANTITY).optional(),
   orderQuantityStep: z.number().int().min(1).max(MAX_LINE_QUANTITY).optional(),
   categoryIds: z.array(z.string().trim().min(1)).max(20),
+  /** Replaces the product's tags. Case is kept; duplicates (any case) are merged. */
+  tags: z.array(tagSchema).max(50),
+  /** Replaces the product's manual collections. Smart collections are refused. */
+  collectionIds: z.array(z.string().trim().min(1)).max(50),
 });
 
 export const createProductSchema = productFieldsSchema.extend({
   status: productStatusSchema.default('DRAFT'),
   categoryIds: productFieldsSchema.shape.categoryIds.default([]),
+  tags: productFieldsSchema.shape.tags.default([]),
+  collectionIds: productFieldsSchema.shape.collectionIds.default([]),
   optionTypes: z.array(optionTypeSchema).max(3).default([]),
   variants: z.array(variantInputSchema).min(1).max(250),
 });
@@ -75,6 +93,34 @@ export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 
 export const updateVariantSchema = variantInputSchema.partial().omit({ optionValues: true });
 export type UpdateVariantInput = z.infer<typeof updateVariantSchema>;
+
+/**
+ * A variant added to an existing product. `optionValues` has one value per
+ * option type, in option-type order; a value the type doesn't have yet is
+ * added to it (a 33rd dye colour).
+ */
+export const createVariantSchema = variantInputSchema;
+export type CreateVariantInput = z.infer<typeof createVariantSchema>;
+
+/** A new option type; every existing variant gets `defaultValue`. */
+export const addOptionTypeSchema = z
+  .object({
+    name: z.string().trim().min(1).max(60),
+    defaultValue: z.string().trim().min(1).max(60),
+  })
+  .strict();
+export type AddOptionTypeInput = z.infer<typeof addOptionTypeSchema>;
+
+export const renameOptionTypeSchema = z.object({ name: z.string().trim().min(1).max(60) }).strict();
+export const renameOptionValueSchema = z
+  .object({ value: z.string().trim().min(1).max(60) })
+  .strict();
+
+/** Sets (or clears) the image shown for a variant. */
+export const setVariantImageSchema = z
+  .object({ mediaAssetId: z.string().trim().min(1).nullable() })
+  .strict();
+export type SetVariantImageInput = z.infer<typeof setVariantImageSchema>;
 
 export const listProductsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

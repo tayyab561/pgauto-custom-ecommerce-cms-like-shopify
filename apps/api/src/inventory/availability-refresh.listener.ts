@@ -39,6 +39,8 @@ export class AvailabilityRefreshListener implements OnModuleInit, OnModuleDestro
       this.events.on('inventory.released', (e) => e.payload.variantIds.forEach(variant)),
       this.events.on('variant.price_changed', (e) => variant(e.payload.variantId)),
       this.events.on('variant.updated', (e) => variant(e.payload.variantId)),
+      // A variant added from the admin needs its first snapshot row.
+      this.events.on('variant.created', (e) => variant(e.payload.variantId)),
       this.events.on('product.created', (e) => product(e.payload.productId)),
       this.events.on('product.updated', (e) => product(e.payload.productId)),
       this.events.on('product.status_changed', (e) => product(e.payload.productId)),

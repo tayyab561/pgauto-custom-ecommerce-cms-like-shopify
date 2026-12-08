@@ -40,6 +40,8 @@ export class GmcFeedListener implements OnModuleInit, OnModuleDestroy {
       this.events.on('product.status_changed', poke),
       this.events.on('product.deleted', poke),
       this.events.on('variant.updated', poke),
+      this.events.on('variant.created', poke),
+      this.events.on('variant.deleted', poke),
       this.events.on('media.derivatives_ready', poke),
     );
   }

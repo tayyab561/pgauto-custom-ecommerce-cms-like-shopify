@@ -151,7 +151,17 @@ model Product {
   brandId           String?       @map("brand_id")
   title             String
   slug              String        @unique
+  /// Plain text, derived from description_html on admin writes (search, meta
+  /// tags, JSON-LD, the GMC feed). The CSV import still writes it directly.
   description       String?
+  /// Sanitized HTML from the admin's rich-text editor (allowlist, sanitized on
+  /// write by the API). Null: the storefront renders `description` as text.
+  descriptionHtml   String?       @map("description_html")
+  /// Free-text merchandising fields, as in Shopify ("Interior Car Care",
+  /// "Lane's Car Products"). Vendor is who makes it; brand stays the
+  /// structured, filterable field.
+  productType       String?       @map("product_type")
+  vendor            String?
   status            ProductStatus @default(DRAFT)
   publishedAt       DateTime?     @map("published_at")
   metaTitle         String?       @map("meta_title")
@@ -171,6 +181,8 @@ model Product {
   collections CollectionProduct[]
 
   @@index([brandId])
+  @@index([productType])
+  @@index([vendor])
   @@index([status, publishedAt])
   // M8 search: trigram index for substring and typo-tolerant title matches
   // (ILIKE, `<%`). Needs the pg_trgm extension, created in the migration.

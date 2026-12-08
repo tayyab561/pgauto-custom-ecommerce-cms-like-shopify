@@ -193,3 +193,14 @@ curl -b jar.txt -X POST http://localhost:4000/api/v1/imports/<RUN_ID>/apply
   the worker, so a large file is slow rather than harmful.
 - **Product delete is a hard delete.** Orders (M5+) will snapshot line items,
   so history won't depend on the product row. Revisit if that changes.
+
+## Product editor additions (Session 16, 2026-12-07)
+
+Products gained `description_html` (sanitized on write; `description` is now
+derived plain text, and a plain `description` sent alone clears the HTML),
+`product_type` and `vendor` (migration `product_editor`, length CHECKs).
+Tags and manual collections are set with the product. Variants and option
+types can be added, renamed and removed after creation, and a variant can
+have its own image. Routes, rules and tests: [admin-ui.md](admin-ui.md).
+Events: new `variant.created` and `variant.deleted` (availability refresh and
+the GMC feed listen to them); option and image changes emit `product.updated`.
